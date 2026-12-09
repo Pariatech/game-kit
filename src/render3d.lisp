@@ -14,11 +14,14 @@
 ;;; - MESH-BUILDER : sommets et indices dans des tableaux Lisp préalloués ;
 ;;; - MESH : VAO, VBO et EBO sur le GPU, statique ou dynamique ;
 ;;; - RENDER-TARGET : framebuffer basse résolution, remis à l'échelle sur la fenêtre ;
-;;; - CAMERA3D : position, lacet, tangage, et ses matrices ;
-;;; - le shader PS1 : arrondi des sommets, texture affine, brouillard.
+;;; - CAMERA3D : position, lacet, tangage, matrices et cône de vue ;
+;;; - LIGHT-SET : lumières ponctuelles et ambiante ;
+;;; - ATLAS : texture découpée en cases ;
+;;; - le shader PS1 : arrondi des sommets, éclairage par sommet, brouillard,
+;;;   tramage, texture affine en option.
 ;;;
-;;; Une image : BEGIN-3D, USE-PS1-SHADER, DRAW-MESH (autant que voulu), END-3D,
-;;; puis BLIT-RENDER-TARGET. Thread principal seulement, comme tout raylib.
+;;; Une image : BEGIN-3D, USE-PS1-SHADER, DRAW-MESH ou DRAW-MESH-CULLED (autant
+;;; que voulu), END-3D, puis BLIT-RENDER-TARGET. Thread principal seulement, comme tout raylib.
 
 ;;; Liaisons rlgl (raylib 6)
 ;;;
@@ -115,10 +118,15 @@
 ;;; Constructeur de maillage
 ;;;
 ;;; Format de sommet unique, entrelacé : position (3 flottants), UV (2), couleur
-;;; RGB (3), soit 8 flottants. Indices sur 16 bits (rlDrawVertexArrayElements
-;;; dessine en GL_UNSIGNED_SHORT) : 65 536 sommets au plus par maillage.
+;;; RGB (3), normale (3), soit 11 flottants. Indices sur 16 bits
+;;; (rlDrawVertexArrayElements dessine en GL_UNSIGNED_SHORT) : 65 536 sommets au
+;;; plus par maillage.
+;;;
+;;; La normale d'un quad est calculée d'après ses coins. Un constructeur sans
+;;; normales (:NORMALS NIL, les sprites) écrit une normale nulle : le shader
+;;; éclaire alors le sommet sans tenir compte de la direction de la lumière.
 
-(defconstant +vertex-floats+ 8)
+(defconstant +vertex-floats+ 11)
 (defconstant +vertex-bytes+ (* 4 +vertex-floats+))
 (defconstant +max-mesh-vertices+ 65536)
 
@@ -128,16 +136,19 @@
 (defclass mesh-builder ()
   ((vertices :initarg :vertices :reader builder-vertices :type vertex-array)
    (indices :initarg :indices :reader builder-indices :type index-array)
+   (normals :initarg :normals :initform t :reader builder-normals-p)
    (vertex-count :initform 0 :accessor builder-vertex-count :type fixnum)
    (index-count :initform 0 :accessor builder-index-count :type fixnum))
   (:documentation "Sommets et indices en construction, dans des tableaux de
 taille fixe alloués une fois."))
 
-(defun make-mesh-builder (max-quads)
-  "Constructeur pour MAX-QUADS quadrilatères (4 sommets et 6 indices chacun)."
+(defun make-mesh-builder (max-quads &key (normals t))
+  "Constructeur pour MAX-QUADS quadrilatères (4 sommets et 6 indices chacun).
+NORMALS NIL : normales nulles (sprites, éclairés sans direction)."
   (assert (<= (* 4 max-quads) +max-mesh-vertices+) (max-quads)
           "~d quads dépassent ~d sommets." max-quads +max-mesh-vertices+)
   (make-instance 'mesh-builder
+                 :normals normals
                  :vertices (make-array (* 4 max-quads +vertex-floats+)
                                        :element-type 'single-float :initial-element 0f0)
                  :indices (make-array (* 6 max-quads) :element-type '(unsigned-byte 16)
@@ -152,9 +163,9 @@ taille fixe alloués une fois."))
   (floor (length (builder-indices builder)) 6))
 
 (declaim (inline %put-vertex))
-(defun %put-vertex (vertices base x y z u v r g b)
+(defun %put-vertex (vertices base x y z u v r g b nx ny nz)
   (declare (type vertex-array vertices) (type fixnum base)
-           (type single-float x y z u v r g b)
+           (type single-float x y z u v r g b nx ny nz)
            (optimize speed (safety 0)))
   (setf (aref vertices base) x
         (aref vertices (+ base 1)) y
@@ -163,7 +174,10 @@ taille fixe alloués une fois."))
         (aref vertices (+ base 4)) v
         (aref vertices (+ base 5)) r
         (aref vertices (+ base 6)) g
-        (aref vertices (+ base 7)) b))
+        (aref vertices (+ base 7)) b
+        (aref vertices (+ base 8)) nx
+        (aref vertices (+ base 9)) ny
+        (aref vertices (+ base 10)) nz))
 
 (declaim (ftype (function (mesh-builder
                            single-float single-float single-float
@@ -178,7 +192,7 @@ taille fixe alloués une fois."))
   "Ajoute un quadrilatère : coins en bas à gauche (0), bas à droite (1), haut à
 droite (2), haut à gauche (3), vus de face, donc dans le sens trigonométrique.
 La texture va de (U0, V0) en haut à gauche à (U1, V1) en bas à droite. Une
-couleur RGB (0 à 1) multiplie la texture."
+couleur RGB (0 à 1) multiplie la texture et la lumière."
   (declare (optimize speed (safety 0)))
   (let* ((vertices (builder-vertices builder))
          (indices (builder-indices builder))
@@ -189,10 +203,15 @@ couleur RGB (0 à 1) multiplie la texture."
              (type fixnum first index base))
     (when (> (+ index 6) (length indices))
       (error "Maillage plein : ~d quads au plus." (floor (length indices) 6)))
-    (%put-vertex vertices base x0 y0 z0 u0 v1 r g b)
-    (%put-vertex vertices (+ base 8) x1 y1 z1 u1 v1 r g b)
-    (%put-vertex vertices (+ base 16) x2 y2 z2 u1 v0 r g b)
-    (%put-vertex vertices (+ base 24) x3 y3 z3 u0 v0 r g b)
+    (multiple-value-bind (nx ny nz)
+        (if (builder-normals-p builder)
+            (multiple-value-call #'vec3-normalize
+              (vec3-cross (- x1 x0) (- y1 y0) (- z1 z0) (- x3 x0) (- y3 y0) (- z3 z0)))
+            (values 0f0 0f0 0f0))
+      (%put-vertex vertices base x0 y0 z0 u0 v1 r g b nx ny nz)
+      (%put-vertex vertices (+ base +vertex-floats+) x1 y1 z1 u1 v1 r g b nx ny nz)
+      (%put-vertex vertices (+ base (* 2 +vertex-floats+)) x2 y2 z2 u1 v0 r g b nx ny nz)
+      (%put-vertex vertices (+ base (* 3 +vertex-floats+)) x3 y3 z3 u0 v0 r g b nx ny nz))
     (setf (aref indices index) first
           (aref indices (+ index 1)) (+ first 1)
           (aref indices (+ index 2)) (+ first 2)
@@ -210,7 +229,8 @@ seul de NX NY NZ vaut ±1), de demi-largeur HALF-WIDTH et demi-hauteur
 HALF-HEIGHT. Une face verticale a le haut de sa texture vers +Y ; une face
 horizontale, vers -Z si elle regarde en haut, vers +Z si elle regarde en bas.
 DIVISIONS : la face est découpée en DIVISIONS × DIVISIONS quads, la texture
-répartie entre eux (moins de déformation affine, voir *AFFINE-FADE-START*)."
+répartie entre eux (éclairage par sommet plus fin ; moins de déformation
+affine, voir *AFFINE-FADE-START*)."
   (declare (type single-float cx cy cz nx ny nz half-width half-height u0 v0 u1 v1)
            (type (integer 1 64) divisions))
   ;; Droite (R) et haut (U) de la face vue de face : R × U = N.
@@ -241,6 +261,20 @@ répartie entre eux (moins de déformation affine, voir *AFFINE-FADE-START*)."
                           (+ (- x rx) ux) (+ (- y ry) uy) (+ (- z rz) uz)
                           pu0 pv0 (+ pu0 du) (+ pv0 dv) r g b)))))))
 
+(defun builder-bounds (builder)
+  "Boîte englobante des sommets de BUILDER : min-x min-y min-z max-x max-y max-z."
+  (let ((vertices (builder-vertices builder))
+        (min-x most-positive-single-float) (min-y most-positive-single-float)
+        (min-z most-positive-single-float)
+        (max-x most-negative-single-float) (max-y most-negative-single-float)
+        (max-z most-negative-single-float))
+    (dotimes (k (builder-vertex-count builder))
+      (let* ((base (* k +vertex-floats+))
+             (x (aref vertices base)) (y (aref vertices (+ base 1))) (z (aref vertices (+ base 2))))
+        (setf min-x (min min-x x) min-y (min min-y y) min-z (min min-z z)
+              max-x (max max-x x) max-y (max max-y y) max-z (max max-z z))))
+    (values min-x min-y min-z max-x max-y max-z)))
+
 ;;; Maillage sur le GPU
 
 (defclass mesh ()
@@ -248,7 +282,11 @@ répartie entre eux (moins de déformation affine, voir *AFFINE-FADE-START*)."
    (vbo :initarg :vbo :reader mesh-vbo)
    (ebo :initarg :ebo :reader mesh-ebo)
    (index-count :initarg :index-count :accessor mesh-index-count :type fixnum)
-   (max-vertices :initarg :max-vertices :reader mesh-max-vertices)))
+   (max-vertices :initarg :max-vertices :reader mesh-max-vertices)
+   (bounds :initarg :bounds :initform nil :reader mesh-bounds
+           :documentation "Boîte englobante (simple-array single-float (6)) :
+min x y z, max x y z ; NIL pour un maillage dynamique."))
+  (:documentation "Maillage sur le GPU : VAO, sommets, indices."))
 
 (defun load-mesh (builder &key dynamic)
   "Envoie le contenu de BUILDER sur le GPU. DYNAMIC : le tampon de sommets a la
@@ -263,19 +301,22 @@ sont envoyés pour toute la capacité. Thread principal, au chargement."
     (when (zerop vao) (error "Pas de VAO : OpenGL 3.3 est requis."))
     (%rl-enable-vertex-array vao)
     (let ((vbo (with-array-pointer (pointer vertices)
-                 (%rl-load-vertex-buffer pointer (* 4 vertex-floats) dynamic))))
-      (%rl-set-vertex-attribute 0 3 +rl-float+ nil +vertex-bytes+ 0)
-      (%rl-enable-vertex-attribute 0)
-      (%rl-set-vertex-attribute 1 2 +rl-float+ nil +vertex-bytes+ 12)
-      (%rl-enable-vertex-attribute 1)
-      (%rl-set-vertex-attribute 2 3 +rl-float+ nil +vertex-bytes+ 20)
-      (%rl-enable-vertex-attribute 2)
+                 (%rl-load-vertex-buffer pointer (* 4 (max 1 vertex-floats)) dynamic))))
+      (loop for (index components offset) in '((0 3 0) (1 2 12) (2 3 20) (3 3 32))
+            do (%rl-set-vertex-attribute index components +rl-float+ nil +vertex-bytes+ offset)
+               (%rl-enable-vertex-attribute index))
       (let ((ebo (with-array-pointer (pointer indices)
                    (%rl-load-vertex-buffer-element pointer (* 2 (max 1 index-count)) nil))))
         (%rl-disable-vertex-array)
         (make-instance 'mesh :vao vao :vbo vbo :ebo ebo
                              :index-count (builder-index-count builder)
-                             :max-vertices (floor (length vertices) +vertex-floats+))))))
+                             :max-vertices (floor (length vertices) +vertex-floats+)
+                             :bounds (unless dynamic
+                                       (let ((box (make-array 6 :element-type 'single-float)))
+                                         (multiple-value-bind (a b c d e f) (builder-bounds builder)
+                                           (setf (aref box 0) a (aref box 1) b (aref box 2) c
+                                                 (aref box 3) d (aref box 4) e (aref box 5) f))
+                                         box)))))))
 
 (defun update-mesh (mesh builder)
   "Remplace les sommets d'un maillage dynamique par ceux de BUILDER. Les indices
@@ -413,12 +454,55 @@ rlgl. Le framebuffer a son origine en bas : V est inversé."
    (far :initarg :far :initform 100f0 :accessor camera-far :type single-float)
    (view :initform (make-mat4) :reader camera-view)
    (projection :initform (make-mat4) :reader camera-projection)
-   (view-projection :initform (make-mat4) :reader camera-view-projection))
+   (view-projection :initform (make-mat4) :reader camera-view-projection)
+   (planes :initform (make-array 24 :element-type 'single-float :initial-element 0f0)
+           :reader camera-planes
+           :documentation "Les six plans du cône de vue (a b c d), vers l'intérieur."))
   (:documentation "Caméra à la première personne. CAMERA-UPDATE calcule ses
-matrices pour une image."))
+matrices et son cône de vue pour une image."))
+
+(defparameter *max-pitch* 1.5f0 "Tangage maximal, en radians (un peu moins de 90°).")
+
+(defun camera-look (camera dx dy sensitivity)
+  "Tourne CAMERA d'un déplacement de souris (DX vers la droite, DY vers le bas,
+en pixels) à SENSITIVITY radians par pixel. Le tangage reste dans ±*MAX-PITCH*."
+  (let ((limit *max-pitch*))
+    (incf (camera-yaw camera) (* sensitivity dx))
+    (setf (camera-pitch camera)
+          (max (- limit) (min limit (- (camera-pitch camera) (* sensitivity dy)))))
+    camera))
+
+(defun camera-walk-vector (camera forward strafe)
+  "Déplacement horizontal (DX DZ) pour FORWARD vers l'avant et STRAFE vers la
+droite (-1 à 1 chacun), selon le lacet de CAMERA, non normalisé."
+  (let ((yaw (camera-yaw camera)))
+    (values (+ (* forward (sin yaw)) (* strafe (cos yaw)))
+            (- (* strafe (sin yaw)) (* forward (cos yaw))))))
+
+(defun extract-frustum-planes (planes m)
+  "Plans du cône de vue de la matrice M (projection × vue), normalisés, dans
+PLANES : gauche, droite, bas, haut, proche, lointain."
+  (declare (type (simple-array single-float (24)) planes) (type mat4 m)
+           (optimize speed (safety 0)))
+  (flet ((row (r column) (aref m (+ (* 4 column) r))))
+    (declare (inline row))
+    (dotimes (p 6)
+      (let ((r (floor p 2))
+            (sign (if (evenp p) 1f0 -1f0))
+            (base (* 4 p)))
+        (dotimes (column 4)
+          (setf (aref planes (+ base column))
+                (+ (row 3 column) (* sign (row r column)))))
+        (let ((length (vec3-length (aref planes base) (aref planes (+ base 1))
+                                   (aref planes (+ base 2)))))
+          (when (> length 1f-12)
+            (dotimes (k 4)
+              (setf (aref planes (+ base k)) (/ (aref planes (+ base k)) length))))))))
+  planes)
 
 (defun camera-update (camera aspect)
-  "Recalcule vue, projection et leur produit pour le rapport largeur/hauteur ASPECT."
+  "Recalcule vue, projection, leur produit et le cône de vue, pour le rapport
+largeur/hauteur ASPECT."
   (declare (type single-float aspect))
   (let ((x (camera-x camera)) (y (camera-y camera)) (z (camera-z camera)))
     (multiple-value-bind (fx fy fz) (yaw-pitch-forward (camera-yaw camera) (camera-pitch camera))
@@ -426,44 +510,230 @@ matrices pour une image."))
     (mat4-perspective! (camera-projection camera) (camera-fov camera) aspect
                        (camera-near camera) (camera-far camera))
     (mat4-mul! (camera-view-projection camera) (camera-projection camera) (camera-view camera))
+    (extract-frustum-planes (camera-planes camera) (camera-view-projection camera))
     camera))
+
+(defun camera-sees-box-p (camera min-x min-y min-z max-x max-y max-z)
+  "Vrai si la boîte touche le cône de vue de CAMERA (test prudent : une boîte
+près d'un coin du cône peut passer sans être visible)."
+  (declare (type single-float min-x min-y min-z max-x max-y max-z)
+           (optimize speed (safety 0)))
+  (let ((planes (camera-planes camera)))
+    (declare (type (simple-array single-float (24)) planes))
+    (dotimes (p 6 t)
+      (let* ((base (* 4 p))
+             (a (aref planes base)) (b (aref planes (+ base 1)))
+             (c (aref planes (+ base 2))) (d (aref planes (+ base 3))))
+        ;; Le coin de la boîte le plus loin vers l'intérieur du plan.
+        (when (< (+ (* a (if (> a 0f0) max-x min-x))
+                    (* b (if (> b 0f0) max-y min-y))
+                    (* c (if (> c 0f0) max-z min-z))
+                    d)
+                 0f0)
+          (return nil))))))
 
 (defun camera-right (camera)
   "Vecteur droite horizontal de la caméra (X Z), de longueur 1."
   (let ((yaw (camera-yaw camera)))
     (values (cos yaw) (sin yaw))))
 
+;;; Lumières
+;;;
+;;; Un LIGHT-SET tient les lumières ponctuelles d'une scène (64 par défaut) et
+;;; une lumière ambiante. À chaque image, USE-PS1-SHADER envoie au shader les
+;;; +MAX-SHADER-LIGHTS+ plus proches de la caméra (selon distance moins rayon).
+
+(defconstant +max-shader-lights+ 8)
+
+(deftype light-floats () '(simple-array single-float (*)))
+
+(defclass light-set ()
+  ((count :initform 0 :accessor lights-count :type fixnum)
+   (xs :initarg :xs :reader lights-xs) (ys :initarg :ys :reader lights-ys)
+   (zs :initarg :zs :reader lights-zs) (radii :initarg :radii :reader lights-radii)
+   (rs :initarg :rs :reader lights-rs) (gs :initarg :gs :reader lights-gs)
+   (bs :initarg :bs :reader lights-bs)
+   (ambient-r :initform 0.2f0 :accessor lights-ambient-r :type single-float)
+   (ambient-g :initform 0.2f0 :accessor lights-ambient-g :type single-float)
+   (ambient-b :initform 0.2f0 :accessor lights-ambient-b :type single-float)
+   (positions :initform (make-array (* 4 +max-shader-lights+) :element-type 'single-float
+                                                              :initial-element 0f0)
+              :reader lights-positions)
+   (colors :initform (make-array (* 4 +max-shader-lights+) :element-type 'single-float
+                                                           :initial-element 0f0)
+           :reader lights-colors)
+   (chosen-count :initform 0 :accessor lights-chosen-count :type fixnum))
+  (:documentation "Lumières ponctuelles d'une scène, en tableaux préalloués."))
+
+(defun make-light-set (&optional (capacity 64))
+  (flet ((floats () (make-array capacity :element-type 'single-float :initial-element 0f0)))
+    (make-instance 'light-set :xs (floats) :ys (floats) :zs (floats) :radii (floats)
+                              :rs (floats) :gs (floats) :bs (floats))))
+
+(defun lights-clear (lights)
+  (setf (lights-count lights) 0)
+  lights)
+
+(defun lights-ambient (lights r g b)
+  "Lumière ambiante (0 à 1), ajoutée partout."
+  (setf (lights-ambient-r lights) r (lights-ambient-g lights) g (lights-ambient-b lights) b)
+  lights)
+
+(defun lights-add (lights x y z radius r g b)
+  "Ajoute une lumière ponctuelle en (X Y Z), qui s'éteint à RADIUS mètres, de
+couleur (R G B) (peut dépasser 1). Renvoie son indice, ou NIL si LIGHTS est plein."
+  (declare (type single-float x y z radius r g b))
+  (let ((i (lights-count lights)))
+    (when (< i (length (the light-floats (lights-xs lights))))
+      (setf (aref (the light-floats (lights-xs lights)) i) x
+            (aref (the light-floats (lights-ys lights)) i) y
+            (aref (the light-floats (lights-zs lights)) i) z
+            (aref (the light-floats (lights-radii lights)) i) radius
+            (aref (the light-floats (lights-rs lights)) i) r
+            (aref (the light-floats (lights-gs lights)) i) g
+            (aref (the light-floats (lights-bs lights)) i) b
+            (lights-count lights) (1+ i))
+      i)))
+
+(defun lights-move (lights index x y z)
+  "Déplace la lumière INDEX (une torche portée, par exemple)."
+  (setf (aref (the light-floats (lights-xs lights)) index) x
+        (aref (the light-floats (lights-ys lights)) index) y
+        (aref (the light-floats (lights-zs lights)) index) z))
+
+(defun lights-set-color (lights index r g b)
+  "Change la couleur de la lumière INDEX (vacillement d'une flamme)."
+  (setf (aref (the light-floats (lights-rs lights)) index) r
+        (aref (the light-floats (lights-gs lights)) index) g
+        (aref (the light-floats (lights-bs lights)) index) b))
+
+(defun lights-pick-nearest (lights x y z)
+  "Range dans LIGHTS-POSITIONS et LIGHTS-COLORS les +MAX-SHADER-LIGHTS+ lumières
+les plus proches de (X Y Z), selon la distance moins le rayon. Renvoie leur
+nombre. N'alloue pas : sélection par passes successives, en ordre (score, indice)."
+  (declare (type single-float x y z) (optimize speed (safety 0)))
+  (let ((xs (lights-xs lights)) (ys (lights-ys lights)) (zs (lights-zs lights))
+        (radii (lights-radii lights)) (rs (lights-rs lights)) (gs (lights-gs lights))
+        (bs (lights-bs lights))
+        (positions (lights-positions lights)) (colors (lights-colors lights))
+        (count (lights-count lights))
+        (last-score most-negative-single-float) (last-index -1) (chosen 0))
+    (declare (type light-floats xs ys zs radii rs gs bs positions colors)
+             (type fixnum count last-index chosen) (type single-float last-score))
+    (flet ((score (i)
+             (- (vec3-length (- (aref xs i) x) (- (aref ys i) y) (- (aref zs i) z))
+                (aref radii i))))
+      (declare (inline score))
+      (loop while (< chosen (min count +max-shader-lights+))
+            do (let ((best -1) (best-score most-positive-single-float))
+                 (declare (type fixnum best) (type single-float best-score))
+                 (dotimes (i count)
+                   (let ((s (score i)))
+                     ;; Après le dernier choisi dans l'ordre (score, indice).
+                     (when (and (or (> s last-score) (and (= s last-score) (> i last-index)))
+                                (or (< s best-score) (and (= s best-score) (< i best))))
+                       (setf best i best-score s))))
+                 (let ((base (* 4 chosen)))
+                   (setf (aref positions base) (aref xs best)
+                         (aref positions (+ base 1)) (aref ys best)
+                         (aref positions (+ base 2)) (aref zs best)
+                         (aref positions (+ base 3)) (aref radii best)
+                         (aref colors base) (aref rs best)
+                         (aref colors (+ base 1)) (aref gs best)
+                         (aref colors (+ base 2)) (aref bs best)
+                         (aref colors (+ base 3)) 1f0))
+                 (setf last-score best-score last-index best)
+                 (incf chosen))))
+    (setf (lights-chosen-count lights) chosen)))
+
+;;; Atlas : une texture découpée en cases de même taille.
+
+(defclass atlas ()
+  ((texture :initarg :texture :reader atlas-texture)
+   (width :initarg :width :reader atlas-width)
+   (height :initarg :height :reader atlas-height)
+   (columns :initarg :columns :reader atlas-columns)
+   (rows :initarg :rows :reader atlas-rows))
+  (:documentation "Texture en COLUMNS × ROWS cases, numérotées ligne par ligne
+depuis le haut à gauche."))
+
+(defun load-atlas (octets width height columns rows)
+  "Charge OCTETS (RGBA, WIDTH × HEIGHT) en atlas de COLUMNS × ROWS cases. Thread principal."
+  (make-instance 'atlas :texture (load-texture-rgba octets width height)
+                        :width width :height height :columns columns :rows rows))
+
+(defun unload-atlas (atlas)
+  (unload-texture-id (atlas-texture atlas)))
+
+(defun atlas-uv (atlas index)
+  "UV de la case INDEX : U0 V0 (haut gauche) U1 V1 (bas droite), rentrés d'un
+demi-texel pour que l'arrondi ne lise jamais la case voisine."
+  (let* ((columns (atlas-columns atlas)) (rows (atlas-rows atlas))
+         (column (mod index columns)) (row (floor index columns))
+         (du (/ 1f0 columns)) (dv (/ 1f0 rows))
+         (half-u (/ 0.5f0 (atlas-width atlas))) (half-v (/ 0.5f0 (atlas-height atlas))))
+    (values (+ (* column du) half-u) (+ (* row dv) half-v)
+            (- (* (1+ column) du) half-u) (- (* (1+ row) dv) half-v))))
+
 ;;; Shader PS1
 ;;;
 ;;; Les matrices passent en quatre vec4 (colonnes) : rlSetUniformMatrix prend une
 ;;; Matrix par valeur, et glUniformMatrix4fv n'est pas exporté par la
 ;;; bibliothèque OpenGL de Windows.
+;;;
+;;; Éclairage par sommet (Gouraud) : ambiante + lumières ponctuelles à
+;;; atténuation quadratique ; une normale nulle (sprites) ignore la direction.
+;;; Tramage ordonné (Bayer 4×4) et réduction à *COLOR-LEVELS* niveaux par canal,
+;;; comme les 15 bits de la PS1.
 
 (defparameter *ps1-vertex-shader* "#version 330
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec2 a_uv;
 layout(location = 2) in vec3 a_color;
-uniform vec4 u_mvp[4];
+layout(location = 3) in vec3 a_normal;
+uniform vec4 u_view_projection[4];
+uniform vec4 u_model[4];
 uniform vec2 u_snap;
 uniform vec2 u_fog;
+uniform vec3 u_ambient;
+uniform int u_light_count;
+uniform vec4 u_light_position[8];
+uniform vec4 u_light_color[8];
 out vec2 v_uv;
 out vec3 v_uv_affine;
 out vec3 v_color;
 out float v_fog;
 void main() {
-  mat4 mvp = mat4(u_mvp[0], u_mvp[1], u_mvp[2], u_mvp[3]);
-  vec4 clip = mvp * vec4(a_position, 1.0);
+  mat4 model = mat4(u_model[0], u_model[1], u_model[2], u_model[3]);
+  mat4 view_projection = mat4(u_view_projection[0], u_view_projection[1],
+                              u_view_projection[2], u_view_projection[3]);
+  vec4 world = model * vec4(a_position, 1.0);
+  vec4 clip = view_projection * world;
   // Sommets arrondis à la grille des pixels de la cible.
   if (clip.w > 0.0) {
     vec2 ndc = clip.xy / clip.w;
     clip.xy = floor(ndc * u_snap + 0.5) / u_snap * clip.w;
   }
   gl_Position = clip;
+  // Éclairage par sommet.
+  vec3 normal = mat3(model) * a_normal;
+  bool directional = dot(normal, normal) > 0.25;
+  if (directional) normal = normalize(normal);
+  vec3 light = u_ambient;
+  for (int i = 0; i < 8; i++) {
+    if (i >= u_light_count) break;
+    vec3 to_light = u_light_position[i].xyz - world.xyz;
+    float distance = length(to_light);
+    float attenuation = clamp(1.0 - distance / u_light_position[i].w, 0.0, 1.0);
+    attenuation *= attenuation;
+    float lambert = directional ? max(dot(normal, to_light / max(distance, 1e-4)), 0.0) : 1.0;
+    light += u_light_color[i].rgb * attenuation * lambert;
+  }
+  v_color = a_color * light;
   v_uv = a_uv;
   // Texture affine : UV × w et w, interpolés en perspective puis divisés,
   // donnent l'interpolation linéaire à l'écran ; z garde la profondeur vraie.
   v_uv_affine = vec3(a_uv * clip.w, clip.w);
-  v_color = a_color;
   v_fog = clamp((clip.w - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
 }
 ")
@@ -477,7 +747,11 @@ uniform sampler2D u_texture;
 uniform vec3 u_fog_color;
 uniform float u_affine;
 uniform vec2 u_affine_fade;
+uniform float u_dither;
+uniform float u_color_levels;
 out vec4 frag_color;
+const float bayer[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
+                                  3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
 void main() {
   // Près de la caméra, texture correcte : un triangle dont un sommet est derrière
   // la caméra n'a pas d'interpolation affine sensée (UV extrapolés).
@@ -485,7 +759,14 @@ void main() {
   float affine = u_affine * smoothstep(u_affine_fade.x, u_affine_fade.y, depth);
   vec4 texel = texture(u_texture, mix(v_uv, v_uv_affine.xy / depth, affine));
   if (texel.a < 0.5) discard;
-  frag_color = vec4(mix(texel.rgb * v_color, u_fog_color, v_fog), 1.0);
+  vec3 color = mix(min(texel.rgb * v_color, vec3(1.0)), u_fog_color, v_fog);
+  if (u_dither > 0.5) {
+    ivec2 cell = ivec2(mod(gl_FragCoord.xy, 4.0));
+    float threshold = (bayer[cell.x + 4 * cell.y] + 0.5) / 16.0;
+    float levels = u_color_levels - 1.0;
+    color = floor(color * levels + threshold) / levels;
+  }
+  frag_color = vec4(color, 1.0);
 }
 ")
 
@@ -493,13 +774,22 @@ void main() {
   ((id :initarg :id :reader shader-id)
    (vertex-source :initarg :vertex-source :reader shader-vertex-source)
    (fragment-source :initarg :fragment-source :reader shader-fragment-source)
-   (mvp :initarg :mvp :reader shader-mvp-location)
-   (snap :initarg :snap :reader shader-snap-location)
-   (fog :initarg :fog :reader shader-fog-location)
-   (fog-color :initarg :fog-color :reader shader-fog-color-location)
-   (affine :initarg :affine :reader shader-affine-location)
-   (affine-fade :initarg :affine-fade :reader shader-affine-fade-location)
-   (texture :initarg :texture :reader shader-texture-location)))
+   (locations :initarg :locations :reader shader-locations
+              :documentation "Emplacements des uniformes, dans l'ordre de *PS1-UNIFORMS*."))
+  (:documentation "Le shader PS1 compilé et ses emplacements d'uniformes."))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *ps1-uniforms*
+    '("u_view_projection" "u_model" "u_snap" "u_fog" "u_fog_color" "u_affine"
+    "u_affine_fade" "u_texture" "u_ambient" "u_light_count" "u_light_position"
+    "u_light_color" "u_dither" "u_color_levels")
+    "Uniformes du shader PS1, dans l'ordre de SHADER-LOCATIONS."))
+
+(defmacro uniform (shader name)
+  "Emplacement de l'uniforme NAME (chaîne littérale de *PS1-UNIFORMS*)."
+  (let ((index (or (position name *ps1-uniforms* :test #'string=)
+                   (error "Uniforme inconnu : ~a." name))))
+    `(aref (the (simple-array fixnum (*)) (shader-locations ,shader)) ,index)))
 
 (defvar *ps1-shader* nil "Shader PS1 compilé, ou NIL.")
 
@@ -516,25 +806,25 @@ changent (rechargement de ce fichier)."
   (let ((shader *ps1-shader*))
     (if (and shader
              (eq (shader-vertex-source shader) *ps1-vertex-shader*)
-             (eq (shader-fragment-source shader) *ps1-fragment-shader*))
+             (eq (shader-fragment-source shader) *ps1-fragment-shader*)
+             (= (length (shader-locations shader)) (length *ps1-uniforms*)))
         shader
         (let ((id (compile-shader-program *ps1-vertex-shader* *ps1-fragment-shader*)))
           (when shader (%rl-unload-shader-program (shader-id shader)))
-          (flet ((location (name) (%rl-get-location-uniform id name)))
-            (setf *ps1-shader*
-                  (make-instance 'ps1-shader
-                                 :id id
-                                 :vertex-source *ps1-vertex-shader*
-                                 :fragment-source *ps1-fragment-shader*
-                                 :mvp (location "u_mvp") :snap (location "u_snap")
-                                 :fog (location "u_fog") :fog-color (location "u_fog_color")
-                                 :affine (location "u_affine")
-                                 :affine-fade (location "u_affine_fade")
-                                 :texture (location "u_texture"))))))))
+          (setf *ps1-shader*
+                (make-instance 'ps1-shader
+                               :id id
+                               :vertex-source *ps1-vertex-shader*
+                               :fragment-source *ps1-fragment-shader*
+                               :locations (map '(simple-array fixnum (*))
+                                               (lambda (name) (%rl-get-location-uniform id name))
+                                               *ps1-uniforms*)))))))
 
 (defvar *uniform-scratch* (make-array 4 :element-type 'single-float :initial-element 0f0)
   "Tampon des petits uniformes (vec2, vec3, float).")
 (defvar *uniform-int-scratch* (make-array 1 :element-type '(signed-byte 32) :initial-element 0))
+(defvar *identity-matrix* (mat4-identity! (make-mat4))
+  "Matrice de modèle des maillages déjà placés dans le monde.")
 
 (defun set-uniform-floats (location type x &optional (y 0f0) (z 0f0) (w 0f0))
   (let ((values *uniform-scratch*))
@@ -543,11 +833,18 @@ changent (rechargement de ce fichier)."
     (with-array-pointer (pointer values)
       (%rl-set-uniform location pointer type 1))))
 
-(defun set-uniform-matrix (location matrix)
-  "Envoie MATRIX (MAT4) à un uniforme vec4[4]."
-  (declare (type mat4 matrix))
-  (with-array-pointer (pointer matrix)
-    (%rl-set-uniform location pointer +rl-uniform-vec4+ 4)))
+(defun set-uniform-int (location value)
+  (let ((slot *uniform-int-scratch*))
+    (declare (type (simple-array (signed-byte 32) (1)) slot))
+    (setf (aref slot 0) value)
+    (with-array-pointer (pointer slot)
+      (%rl-set-uniform location pointer +rl-uniform-int+ 1))))
+
+(defun set-uniform-vec4s (location floats count)
+  "Envoie COUNT vec4 de FLOATS (tableau de single-float) à un uniforme vec4[]."
+  (declare (type (simple-array single-float (*)) floats))
+  (with-array-pointer (pointer floats)
+    (%rl-set-uniform location pointer +rl-uniform-vec4+ count)))
 
 (defparameter *fog-start* 6f0 "Distance où le brouillard commence, en mètres.")
 (defparameter *fog-end* 22f0 "Distance où le brouillard couvre tout.")
@@ -559,34 +856,63 @@ changent (rechargement de ce fichier)."
   "Au-delà, textures entièrement affines. Les faces doivent être découpées en
 morceaux plus petits que *AFFINE-FADE-START* : un triangle coupé par le plan
 proche reste alors dans la zone correcte.")
+(defparameter *dithering* 1f0 "1 : tramage et couleurs réduites ; 0 : couleurs pleines.")
+(defparameter *color-levels* 32f0 "Niveaux par canal avec le tramage (32 : 15 bits, comme la PS1).")
 
-(defun use-ps1-shader (target fog-r fog-g fog-b)
-  "Active le shader PS1 pour TARGET, avec un brouillard de couleur FOG (0 à 1).
-Renvoie le shader, à passer à DRAW-MESH."
+(defun use-ps1-shader (target camera lights fog-r fog-g fog-b)
+  "Active le shader PS1 pour dessiner dans TARGET vu par CAMERA (après
+CAMERA-UPDATE), éclairé par LIGHTS (un LIGHT-SET, ou NIL : lumière pleine),
+avec un brouillard de couleur FOG (0 à 1). Renvoie le shader, à passer à
+DRAW-MESH."
   (let ((shader (ps1-shader)))
     (%rl-enable-shader (shader-id shader))
-    (set-uniform-floats (shader-snap-location shader) +rl-uniform-vec2+
+    (set-uniform-vec4s (uniform shader "u_view_projection") (camera-view-projection camera) 4)
+    (set-uniform-floats (uniform shader "u_snap") +rl-uniform-vec2+
                         (* 0.5f0 (target-width target)) (* 0.5f0 (target-height target)))
-    (set-uniform-floats (shader-fog-location shader) +rl-uniform-vec2+
+    (set-uniform-floats (uniform shader "u_fog") +rl-uniform-vec2+
                         (float *fog-start* 1f0) (float *fog-end* 1f0))
-    (set-uniform-floats (shader-fog-color-location shader) +rl-uniform-vec3+ fog-r fog-g fog-b)
-    (set-uniform-floats (shader-affine-location shader) +rl-uniform-float+
+    (set-uniform-floats (uniform shader "u_fog_color") +rl-uniform-vec3+ fog-r fog-g fog-b)
+    (set-uniform-floats (uniform shader "u_affine") +rl-uniform-float+
                         (float *affine-textures* 1f0))
-    (set-uniform-floats (shader-affine-fade-location shader) +rl-uniform-vec2+
+    (set-uniform-floats (uniform shader "u_affine_fade") +rl-uniform-vec2+
                         (float *affine-fade-start* 1f0) (float *affine-fade-end* 1f0))
-    (let ((slot *uniform-int-scratch*))
-      (setf (aref slot 0) 0)
-      (with-array-pointer (pointer slot)
-        (%rl-set-uniform (shader-texture-location shader) pointer +rl-uniform-int+ 1)))
+    (set-uniform-floats (uniform shader "u_dither") +rl-uniform-float+ (float *dithering* 1f0))
+    (set-uniform-floats (uniform shader "u_color_levels") +rl-uniform-float+
+                        (float *color-levels* 1f0))
+    (set-uniform-int (uniform shader "u_texture") 0)
+    (if lights
+        (let ((count (lights-pick-nearest lights (camera-x camera) (camera-y camera)
+                                          (camera-z camera))))
+          (set-uniform-floats (uniform shader "u_ambient") +rl-uniform-vec3+
+                              (lights-ambient-r lights) (lights-ambient-g lights)
+                              (lights-ambient-b lights))
+          (set-uniform-int (uniform shader "u_light_count") count)
+          (when (plusp count)
+            (set-uniform-vec4s (uniform shader "u_light_position") (lights-positions lights) count)
+            (set-uniform-vec4s (uniform shader "u_light_color") (lights-colors lights) count)))
+        (progn
+          (set-uniform-floats (uniform shader "u_ambient") +rl-uniform-vec3+ 1f0 1f0 1f0)
+          (set-uniform-int (uniform shader "u_light_count") 0)))
     (%rl-active-texture-slot 0)
     shader))
 
-(defun draw-mesh (shader mesh texture mvp)
-  "Dessine MESH avec la texture d'id TEXTURE et la matrice MVP (projection × vue
-× modèle). Après USE-PS1-SHADER."
+(defun draw-mesh (shader mesh texture &optional model)
+  "Dessine MESH avec la texture d'id TEXTURE, placé par la matrice MODEL (NIL :
+déjà dans le monde). Après USE-PS1-SHADER."
   (let ((count (mesh-index-count mesh)))
     (when (plusp count)
-      (set-uniform-matrix (shader-mvp-location shader) mvp)
+      (set-uniform-vec4s (uniform shader "u_model") (or model *identity-matrix*) 4)
       (%rl-enable-texture texture)
       (%rl-enable-vertex-array (mesh-vao mesh))
       (%rl-draw-vertex-array-elements 0 count (cffi:null-pointer)))))
+
+(defun draw-mesh-culled (shader mesh texture camera)
+  "Comme DRAW-MESH pour un maillage statique déjà dans le monde, s'il touche le
+cône de vue de CAMERA. Renvoie vrai s'il a été dessiné."
+  (let ((box (mesh-bounds mesh)))
+    (declare (type (or null (simple-array single-float (6))) box))
+    (when (or (null box)
+              (camera-sees-box-p camera (aref box 0) (aref box 1) (aref box 2)
+                                 (aref box 3) (aref box 4) (aref box 5)))
+      (draw-mesh shader mesh texture)
+      t)))

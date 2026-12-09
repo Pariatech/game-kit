@@ -148,3 +148,16 @@ Lot de sprites seul (construction, envoi au GPU, dessin ; `game_eval`, 200 appel
 
 **Textures affines :** l'interpolation affine extrapole les UV quand un sommet du triangle est derrière la caméra (des cases voisines de l'atlas apparaissaient au plafond tout proche). Ce n'est pas propre au pilote : `noperspective` et l'astuce UV × w / w donnent la même chose. Correction : texture correcte en perspective en deçà de 2 m, affine au-delà de 3,5 m, et faces découpées en morceaux de 1,25 m.
 
+## Moteur 3D, jalon 1 de rogue-dungeon-crawler (2026-12-09)
+
+Même machine et même fenêtre (cible 432×270). Étage en 6 chunks de 8×8 cases (murs de 5 m), éliminés hors du cône de vue ; 32 lumières (31 torches et une lanterne), dont 8 envoyées au shader à chaque image ; éclairage par sommet, tramage 4×4 sur 32 niveaux, brouillard ; 2 031 sprites (dont les flammes) en un lot. `game_benchmark` variante `scene`, 5 s, fenêtre visible.
+
+| Mesure | Résultat |
+| --- | --- |
+| `draw` moyen (CPU) | 0,22 ms (99e centile 0,26 ms) |
+| `end_drawing` moyen | 0,27 ms (99e centile 2,6 ms) |
+| Image moyenne | 0,49 ms, 2 098 images/s |
+| Octets alloués par image | 0 (aucune zone de 64 ko en 1 200 images) |
+
+Appel par appel (`game_eval`, 2 000 répétitions) : `scene-draw` 274 µs, choix des 8 lumières les plus proches parmi 32 moins d'une µs, vacillement des 31 torches 1 µs, 0 octet partout.
+

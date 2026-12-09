@@ -8,6 +8,15 @@
 (defvar *simulated-previous* (make-hash-table)
   "Touches simulées enfoncées à l'image précédente, pour KEY-PRESSED-P.")
 
+;; Souris capturée (voir plus bas), définies ici : ADVANCE-INPUT les remet à zéro.
+(defvar *mouse-captured* nil "Vrai quand la souris est capturée (CAPTURE-MOUSE).")
+(defvar *mouse-delta-x* 0 "Déplacement réel de la souris pour la mise à jour en cours.")
+(defvar *mouse-delta-y* 0)
+(defvar *last-mouse-x* 0 "Position réelle à l'image précédente.")
+(defvar *last-mouse-y* 0)
+(defvar *simulated-mouse-delta-x* 0 "Déplacement simulé, pour la prochaine mise à jour.")
+(defvar *simulated-mouse-delta-y* 0)
+
 (defun key-down-p (key)
   (or (plusp (gethash key *simulated-keys* 0))
       (raylib:is-key-down key)))
@@ -36,12 +45,15 @@
   (mark-simulated-keys-seen)
   (count-down *simulated-keys*)
   (count-down *simulated-buttons*)
-  (setf *simulated-wheel* 0f0))
+  (setf *simulated-wheel* 0f0
+        *simulated-mouse-delta-x* 0
+        *simulated-mouse-delta-y* 0))
 
 (defun advance-input ()
   "Fin d'une image de saisie. Appelé après chaque update."
   (advance-simulated-input)
-  (release-simulated-mouse-if-moved))
+  (release-simulated-mouse-if-moved)
+  (setf *mouse-delta-x* 0 *mouse-delta-y* 0))
 
 ;;; Souris : le jeu la lit par MOUSE-X, MOUSE-Y, MOUSE-BUTTON-DOWN-P,
 ;;; MOUSE-BUTTON-PRESSED-P, MOUSE-BUTTON-RELEASED-P et MOUSE-WHEEL-MOVE, qui
@@ -134,3 +146,50 @@ par game_input compte comme enfoncée à la première image où elle est tenue."
            (not (gethash key *simulated-previous*)))
       (raylib:is-key-pressed key)
       (and repeat (raylib:is-key-pressed-repeat key))))
+
+;;; Souris capturée : le curseur est caché et ne bute plus contre les bords ; le
+;;; jeu lit le déplacement de l'image par MOUSE-DELTA-X et MOUSE-DELTA-Y, en
+;;; pixels, réel et simulé (game_input mouse_dx, mouse_dy). Le déplacement réel
+;;; est relevé une fois par image (SAMPLE-MOUSE-DELTA, avant update), sauf en
+;;; pause ; le simulé vaut pour une mise à jour, même en pas à pas.
+
+
+(defun mouse-captured-p () *mouse-captured*)
+
+(defun capture-mouse ()
+  "Cache le curseur et le libère des bords de la fenêtre. Thread principal."
+  (unless *mouse-captured*
+    (raylib:disable-cursor)
+    (setf *mouse-captured* t
+          *last-mouse-x* (raylib:get-mouse-x)
+          *last-mouse-y* (raylib:get-mouse-y))))
+
+(defun release-mouse ()
+  "Rend le curseur. Thread principal."
+  (when *mouse-captured*
+    (raylib:enable-cursor)
+    (setf *mouse-captured* nil)))
+
+(defun sample-mouse-delta (paused)
+  "Relève le déplacement réel depuis l'image précédente, si la souris est
+capturée et le jeu ne tourne pas en PAUSED. Une fois par image, avant update."
+  (let ((x (raylib:get-mouse-x)) (y (raylib:get-mouse-y)))
+    (if (and *mouse-captured* (not paused))
+        (setf *mouse-delta-x* (- x *last-mouse-x*)
+              *mouse-delta-y* (- y *last-mouse-y*))
+        (setf *mouse-delta-x* 0 *mouse-delta-y* 0))
+    (setf *last-mouse-x* x *last-mouse-y* y)))
+
+(defun mouse-delta-x ()
+  "Déplacement horizontal de la souris pendant l'image, en pixels (vers la
+droite positif), réel (souris capturée) et simulé."
+  (+ *mouse-delta-x* *simulated-mouse-delta-x*))
+
+(defun mouse-delta-y ()
+  "Déplacement vertical, vers le bas positif."
+  (+ *mouse-delta-y* *simulated-mouse-delta-y*))
+
+(defun simulate-mouse-delta (dx dy)
+  "Ajoute (DX, DY) au déplacement de la prochaine mise à jour. Thread principal."
+  (incf *simulated-mouse-delta-x* dx)
+  (incf *simulated-mouse-delta-y* dy))

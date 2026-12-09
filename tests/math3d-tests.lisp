@@ -51,8 +51,8 @@
 (defun quad-normal (builder quad)
   "Normale du quad numéro QUAD, d'après ses coins 0, 1 et 3 (sens trigonométrique)."
   (let ((v (game-kit::builder-vertices builder))
-        (base (* quad 4 8)))
-    (flet ((corner (k) (loop for i below 3 collect (aref v (+ base (* k 8) i)))))
+        (base (* quad 4 game-kit::+vertex-floats+)))
+    (flet ((corner (k) (loop for i below 3 collect (aref v (+ base (* k game-kit::+vertex-floats+) i)))))
       (destructuring-bind ((ax ay az) (bx by bz) (dx dy dz)) (list (corner 0) (corner 1) (corner 3))
         (multiple-value-list
          (multiple-value-call #'game-kit:vec3-normalize
@@ -79,10 +79,10 @@ d'origine, chacun tourné vers la normale."
     (game-kit:builder-face builder 0f0 0f0 0f0 1f0 0f0 0f0 1f0 1f0
                            0f0 0f0 1f0 1f0 1f0 1f0 1f0 2)
     (let* ((v (game-kit::builder-vertices builder))
-           (xs (loop for k below 16 collect (aref v (+ (* k 8) 2))))
-           (ys (loop for k below 16 collect (aref v (+ (* k 8) 1))))
-           (us (loop for k below 16 collect (aref v (+ (* k 8) 3))))
-           (vs (loop for k below 16 collect (aref v (+ (* k 8) 4)))))
+           (xs (loop for k below 16 collect (aref v (+ (* k game-kit::+vertex-floats+) 2))))
+           (ys (loop for k below 16 collect (aref v (+ (* k game-kit::+vertex-floats+) 1))))
+           (us (loop for k below 16 collect (aref v (+ (* k game-kit::+vertex-floats+) 3))))
+           (vs (loop for k below 16 collect (aref v (+ (* k game-kit::+vertex-floats+) 4)))))
       (is (= 16 (game-kit:builder-vertex-count builder)))
       (is (equal '(-1f0 1f0) (list (reduce #'min xs) (reduce #'max xs))))
       (is (equal '(-1f0 1f0) (list (reduce #'min ys) (reduce #'max ys))))
@@ -99,7 +99,7 @@ d'origine, chacun tourné vers la normale."
                            0f0 0f0 1f0 1f0 0.2f0 0.4f0 0.6f0 2)
     (let ((v (game-kit::builder-vertices builder)))
       (is (every (lambda (k) (equal '(0.2f0 0.4f0 0.6f0)
-                                    (loop for c from 5 below 8 collect (aref v (+ (* k 8) c)))))
+                                    (loop for c from 5 below 8 collect (aref v (+ (* k game-kit::+vertex-floats+) c)))))
                  (loop for k below 16 collect k))
           "La couleur passe telle quelle à chaque sommet."))))
 
@@ -134,3 +134,66 @@ d'origine, chacun tourné vers la normale."
         ;; get-bytes-consed avance par zones de 64 ko.
         (is (< (- (sb-ext:get-bytes-consed) before) 131072))))
     (is (not (zerop sum)))))
+
+(test quads-carry-their-normal
+  (let ((builder (game-kit:make-mesh-builder 1))
+        (sprites (game-kit:make-mesh-builder 1 :normals nil)))
+    (game-kit:builder-face builder 0f0 0f0 0f0 0f0 0f0 -1f0 1f0 1f0 0f0 0f0 1f0 1f0 1f0 1f0 1f0)
+    (game-kit:builder-face sprites 0f0 0f0 0f0 0f0 0f0 -1f0 1f0 1f0 0f0 0f0 1f0 1f0 1f0 1f0 1f0)
+    (flet ((normals (b)
+             (let ((v (game-kit::builder-vertices b)))
+               (loop for k below 4
+                     collect (loop for c from 8 below 11
+                                   collect (aref v (+ (* k game-kit::+vertex-floats+) c)))))))
+      (is (every (lambda (n) (points-near-p '(0f0 0f0 -1f0) n)) (normals builder)))
+      (is (every (lambda (n) (equal '(0f0 0f0 0f0) n)) (normals sprites))))))
+
+(test frustum-keeps-what-is-in-front
+  (let ((camera (make-instance 'game-kit:camera3d :x 0f0 :y 1f0 :z 0f0 :far 50f0)))
+    (game-kit:camera-update camera 1.6f0)
+    ;; Yaw 0 : on regarde vers -Z.
+    (is (game-kit:camera-sees-box-p camera -1f0 0f0 -11f0 1f0 2f0 -9f0))
+    (is (not (game-kit:camera-sees-box-p camera -1f0 0f0 9f0 1f0 2f0 11f0)) "derrière")
+    (is (not (game-kit:camera-sees-box-p camera 30f0 0f0 -11f0 32f0 2f0 -9f0)) "à droite, hors champ")
+    (is (not (game-kit:camera-sees-box-p camera -1f0 0f0 -80f0 1f0 2f0 -70f0)) "au-delà du lointain")
+    (is (game-kit:camera-sees-box-p camera -50f0 -50f0 -5f0 50f0 50f0 5f0) "autour de la caméra")))
+
+(test camera-look-clamps-pitch
+  (let ((camera (make-instance 'game-kit:camera3d)))
+    (game-kit:camera-look camera 100 0 0.01f0)
+    (is (near-p 1f0 (game-kit:camera-yaw camera)))
+    (game-kit:camera-look camera 0 -100000 0.01f0)
+    (is (near-p game-kit:*max-pitch* (game-kit:camera-pitch camera)))
+    (multiple-value-bind (dx dz) (game-kit:camera-walk-vector camera 1f0 0f0)
+      (is (near-p (sin 1f0) dx))
+      (is (near-p (- (cos 1f0)) dz)))))
+
+(test nearest-lights-are-picked
+  (let ((lights (game-kit:make-light-set 20)))
+    ;; Lumières sur l'axe X, de 1 à 20 m ; même rayon.
+    (loop for i from 1 to 20
+          do (game-kit:lights-add lights (float i 1f0) 0f0 0f0 5f0 1f0 1f0 1f0))
+    (is (= game-kit:+max-shader-lights+ (game-kit:lights-pick-nearest lights 0f0 0f0 0f0)))
+    (is (equal '(1f0 2f0 3f0 4f0 5f0 6f0 7f0 8f0)
+               (loop for k below 8 collect (aref (game-kit::lights-positions lights) (* 4 k)))))
+    ;; Depuis x = 20, les plus proches sont 20, 19…
+    (game-kit:lights-pick-nearest lights 20f0 0f0 0f0)
+    (is (= 20f0 (aref (game-kit::lights-positions lights) 0)))
+    (let ((few (game-kit:make-light-set 4)))
+      (game-kit:lights-add few 0f0 0f0 0f0 1f0 1f0 0f0 0f0)
+      (is (= 1 (game-kit:lights-pick-nearest few 0f0 0f0 0f0))))
+    (game-kit:lights-pick-nearest lights 3f0 0f0 0f0)
+    (let ((before (sb-ext:get-bytes-consed)))
+      (dotimes (i 20000)
+        (game-kit:lights-pick-nearest lights (float (mod i 20) 1f0) 0f0 0f0))
+      (is (< (- (sb-ext:get-bytes-consed) before) 131072)))))
+
+(test atlas-cells-are-inset
+  (let ((atlas (make-instance 'game-kit:atlas :texture 0 :width 64 :height 32
+                                              :columns 2 :rows 1)))
+    (multiple-value-bind (u0 v0 u1 v1) (game-kit:atlas-uv atlas 1)
+      (is (near-p (+ 0.5f0 (/ 0.5f0 64)) u0 1f-6))
+      (is (near-p (/ 0.5f0 32) v0 1f-6))
+      (is (near-p (- 1f0 (/ 0.5f0 64)) u1 1f-6))
+      (is (near-p (- 1f0 (/ 0.5f0 32)) v1 1f-6)))))
+

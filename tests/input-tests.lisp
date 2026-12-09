@@ -58,3 +58,17 @@ relâché à la troisième."
           (gethash :mouse-button-left game-kit::*simulated-buttons*) 1)
     (game-kit::release-simulated-mouse-if-moved)
     (is (equal '(10 . 20) game-kit::*simulated-mouse*))))
+
+(test simulated-delta-lasts-one-update
+  "Un déplacement simulé vaut pour une mise à jour, puis revient à zéro ; deux
+appels avant la mise à jour s'additionnent."
+  (let ((game-kit::*mouse-delta-x* 0) (game-kit::*mouse-delta-y* 0)
+        (game-kit::*simulated-mouse-delta-x* 0) (game-kit::*simulated-mouse-delta-y* 0))
+    (with-clean-mouse
+      (game-kit:simulate-mouse-delta 10 -4)
+      (game-kit:simulate-mouse-delta 5 0)
+      (is (= 15 (game-kit:mouse-delta-x)))
+      (is (= -4 (game-kit:mouse-delta-y)))
+      (game-kit::advance-simulated-input)
+      (is (= 0 (game-kit:mouse-delta-x)))
+      (is (= 0 (game-kit:mouse-delta-y))))))

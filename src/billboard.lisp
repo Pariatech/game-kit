@@ -19,7 +19,7 @@
 
 (defun make-sprite-batch (capacity)
   "Lot de CAPACITY sprites au plus (16 384 au plus). Thread principal."
-  (let ((builder (make-mesh-builder capacity)))
+  (let ((builder (make-mesh-builder capacity :normals nil)))
     ;; Motif d'indices pour toute la capacité, envoyé une fois.
     (dotimes (i capacity)
       (builder-quad builder 0f0 0f0 0f0 0f0 0f0 0f0 0f0 0f0 0f0 0f0 0f0 0f0
@@ -66,9 +66,10 @@ retourner en miroir, échanger U0 et U1."
 (defun sprite-batch-count (batch)
   (floor (builder-vertex-count (batch-builder batch)) 4))
 
-(defun sprite-batch-draw (batch shader texture view-projection)
+(defun sprite-batch-draw (batch shader texture)
   "Envoie les sprites de BATCH au GPU et les dessine avec la texture TEXTURE.
-Après USE-PS1-SHADER."
+Après USE-PS1-SHADER. Les sprites n'ont pas de normale : la lumière les éclaire
+selon la distance seulement."
   (let ((mesh (batch-mesh batch)))
     (update-mesh mesh (batch-builder batch))
-    (draw-mesh shader mesh texture view-projection)))
+    (draw-mesh shader mesh texture)))

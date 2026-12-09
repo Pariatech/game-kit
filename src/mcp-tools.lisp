@@ -320,12 +320,14 @@ se mette en pause. WHAT nomme ce qui attend, pour l'erreur."
       (wait-consumed (lambda () (gethash key *simulated-keys*)) frames "La touche"))
     paused))
 
-(defun simulate-mouse (x y button frames wheel)
+(defun simulate-mouse (x y button frames wheel &optional dx dy)
   "Place la souris en (X, Y) si donnés, puis tient BUTTON enfoncé FRAMES images
-et tourne la molette de WHEEL crans. Renvoie vrai si le jeu est en pause."
+et tourne la molette de WHEEL crans ; DX, DY : déplacement (souris capturée)
+pour la prochaine mise à jour. Renvoie vrai si le jeu est en pause."
   (let ((paused (call-in-main-thread
                  (lambda ()
                    (when x (simulate-mouse-position x y))
+                   (when (or dx dy) (simulate-mouse-delta (or dx 0) (or dy 0)))
                    (when button (setf (gethash button *simulated-buttons*) frames))
                    (when wheel (setf *simulated-wheel* (float wheel 1f0)))
                    *paused*))))
@@ -333,7 +335,11 @@ et tourne la molette de WHEEL crans. Renvoie vrai si le jeu est en pause."
       (when button
         (wait-consumed (lambda () (gethash button *simulated-buttons*)) frames "Le bouton"))
       (when wheel
-        (wait-consumed (lambda () (/= 0 *simulated-wheel*)) 1 "La molette")))
+        (wait-consumed (lambda () (/= 0 *simulated-wheel*)) 1 "La molette"))
+      (when (or dx dy)
+        (wait-consumed (lambda () (or (/= 0 *simulated-mouse-delta-x*)
+                                      (/= 0 *simulated-mouse-delta-y*)))
+                       1 "Le déplacement")))
     paused))
 
 (defun type-text (text)
@@ -353,19 +359,23 @@ lit la saisie à chaque image, même en pause."
      (mouse-x "mouse_x" "integer" "Position de la souris simulée, en pixels de la fenêtre (avec mouse_y). Elle tient jusqu'à ce que la souris réelle bouge, sauf pendant un clic simulé : pour cliquer quelque part, donner la position et le bouton dans le même appel.")
      (mouse-y "mouse_y" "integer" "Position de la souris simulée (avec mouse_x).")
      (button "button" "string" "Bouton de la souris à tenir enfoncé, à la position donnée ou courante." :enum ("left" "right" "middle"))
-     (wheel "wheel" "number" "Mouvement de molette pendant une image : positif vers le haut."))
-    "Simule une touche ou la souris (position, bouton tenu, molette) pendant un
+     (wheel "wheel" "number" "Mouvement de molette pendant une image : positif vers le haut.")
+     (mouse-dx "mouse_dx" "integer" "Déplacement de la souris, en pixels vers la droite, pour une mise à jour (regard d'une souris capturée).")
+     (mouse-dy "mouse_dy" "integer" "Déplacement de la souris, en pixels vers le bas (avec mouse_dx)."))
+    "Simule une touche ou la souris (position, bouton tenu, molette, déplacement) pendant un
 nombre d'images, ou une saisie de texte, sans focus de fenêtre. Pour une touche
 ou un bouton : si le jeu tourne, attend que ces images soient passées puis
 renvoie l'état ; si le jeu est en pause, l'entrée reste en attente (utiliser
 game_control step). Le texte est lu même en pause. Un glissé : un appel avec le
 bouton sur plusieurs images n'en bouge pas la position ; enchaîner des appels
 avec mouse_x, mouse_y pendant qu'il est tenu."
-  (let ((mouse (or mouse-x mouse-y button wheel)))
+  (let ((mouse (or mouse-x mouse-y button wheel mouse-dx mouse-dy)))
     (when (< 1 (count-if #'identity (list key text mouse)))
-      (error "Donner key, text ou la souris (mouse_x, mouse_y, button, wheel), un seul à la fois.")))
+      (error "Donner key, text ou la souris (mouse_x, mouse_y, button, wheel, mouse_dx, mouse_dy), un seul à la fois.")))
   (cond
-    ((or mouse-x mouse-y button wheel)
+    ((or mouse-x mouse-y button wheel mouse-dx mouse-dy)
+     (when (or (and mouse-dx (not (integerp mouse-dx))) (and mouse-dy (not (integerp mouse-dy))))
+       (error "mouse_dx et mouse_dy doivent être des entiers."))
      (when (or (and mouse-x (not mouse-y)) (and mouse-y (not mouse-x)))
        (error "Donner mouse_x et mouse_y ensemble."))
      (when (and mouse-x (not (and (integerp mouse-x) (integerp mouse-y))))
@@ -376,7 +386,8 @@ avec mouse_x, mouse_y pendant qu'il est tenu."
        (unless (and (integerp frames) (<= 1 frames 600))
          (error "frames doit être un entier entre 1 et 600."))
        (format nil "~:[~;Jeu en pause : entrée en attente, utiliser game_control step.~%~]~a"
-               (simulate-mouse mouse-x mouse-y (and button (parse-button button)) frames wheel)
+               (simulate-mouse mouse-x mouse-y (and button (parse-button button)) frames wheel
+                               mouse-dx mouse-dy)
                (state-json))))
     (text
      (unless (stringp text) (error "text doit être une chaîne."))

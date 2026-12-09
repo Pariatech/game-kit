@@ -26,6 +26,8 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:mouse-x #:mouse-y #:mouse-button-down-p #:mouse-button-pressed-p
    #:mouse-button-released-p #:mouse-wheel-move #:*simulated-mouse*
    #:*simulated-buttons* #:*simulated-wheel*
+   #:capture-mouse #:release-mouse #:mouse-captured-p #:mouse-delta-x #:mouse-delta-y
+   #:simulate-mouse-delta
    ;; Dessin sans allocation (draw.lisp)
    #:color-value #:clear-background #:draw-rectangle #:draw-line
    #:draw-text #:draw-text-centered #:measure-text #:text-size
@@ -58,6 +60,13 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:camera3d #:camera-x #:camera-y #:camera-z #:camera-yaw #:camera-pitch
    #:camera-fov #:camera-near #:camera-far #:camera-update #:camera-right
    #:camera-view #:camera-projection #:camera-view-projection
+   #:camera-look #:camera-walk-vector #:camera-sees-box-p #:*max-pitch*
+   #:builder-bounds #:mesh-bounds #:draw-mesh-culled
+   #:light-set #:make-light-set #:lights-clear #:lights-ambient #:lights-add
+   #:lights-move #:lights-set-color #:lights-count #:lights-pick-nearest
+   #:+max-shader-lights+
+   #:atlas #:load-atlas #:unload-atlas #:atlas-uv #:atlas-texture
+   #:*dithering* #:*color-levels*
    #:ps1-shader #:use-ps1-shader #:draw-mesh
    #:*ps1-vertex-shader* #:*ps1-fragment-shader*
    #:*fog-start* #:*fog-end* #:*affine-textures* #:*affine-fade-start* #:*affine-fade-end*

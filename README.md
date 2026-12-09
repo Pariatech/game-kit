@@ -27,7 +27,7 @@ Noyau d'un jeu en Common Lisp (SBCL, raylib) que Claude Code modifie **à chaud*
   - la touche `` ` `` l'ouvre et met le jeu en pause ;
   - le joueur écrit à la session Claude Code, qui répond dans la console (`game_console_reply`) ;
   - le pont `bridge/server.ts` (Bun) transmet les messages en notifications `claude/channel`.
-- **Saisie** (`input.lisp`) : `key-down-p`, `key-pressed-p` et `next-char` combinent le clavier réel et la saisie simulée par `game_input`. De même pour la souris : `mouse-x`, `mouse-y`, `mouse-button-down-p`, `mouse-button-pressed-p`, `mouse-button-released-p`, `mouse-wheel-move`. La position simulée tient jusqu'à ce que la souris réelle bouge, sauf pendant un clic simulé : donner position et bouton dans le même appel de `game_input` pour cliquer à un endroit précis.
+- **Saisie** (`input.lisp`) : `key-down-p`, `key-pressed-p` et `next-char` combinent le clavier réel et la saisie simulée par `game_input`. Souris capturée pour une vue à la première personne : `capture-mouse`, `release-mouse`, `mouse-captured-p`, et le déplacement de l'image `mouse-delta-x`, `mouse-delta-y` (simulé par `game_input` `mouse_dx`, `mouse_dy`, valable une mise à jour, même en pas à pas). De même pour la souris : `mouse-x`, `mouse-y`, `mouse-button-down-p`, `mouse-button-pressed-p`, `mouse-button-released-p`, `mouse-wheel-move`. La position simulée tient jusqu'à ce que la souris réelle bouge, sauf pendant un clic simulé : donner position et bouton dans le même appel de `game_input` pour cliquer à un endroit précis.
 - **Dessin et texte sans allocation** (`draw.lisp`) :
   - `clear-background`, `draw-rectangle`, `draw-line`, `draw-text`, `measure-text` ;
   - couleurs passées en `uint32`, texte encodé en UTF-8 dans un tampon C ;
@@ -36,7 +36,7 @@ Noyau d'un jeu en Common Lisp (SBCL, raylib) que Claude Code modifie **à chaud*
 - **Scènes** (`scene.lisp`) : protocole `scene-update`, `scene-draw`, `scene-enter`, `scene-exit` et `scene-snapshot`, avec `game-state` et `change-scene`.
 - **Horloge à pas fixe** (`fixed-clock.lisp`) : simulation déterministe à N ticks par seconde, vitesse réglable, interpolation du dessin.
 - **Générateur à graine** (`rng.lisp`) : PCG32 sans allocation. Même suite d'une version de SBCL à l'autre.
-- **Rendu 3D sans allocation** (`math3d.lisp`, `render3d.lisp`, `billboard.lisp`) : maths 3D en tableaux préalloués, maillages sur le GPU par rlgl, cible basse résolution, caméra à la première personne, shader PS1, sprites face caméra en un lot. Voir « Rendu 3D » plus bas.
+- **Rendu 3D sans allocation** (`math3d.lisp`, `render3d.lisp`, `billboard.lisp`) : maths 3D en tableaux préalloués, maillages sur le GPU par rlgl avec élimination hors du cône de vue, cible basse résolution, caméra à la première personne, lumières ponctuelles par sommet, atlas, shader PS1 (tramage, brouillard), sprites face caméra en un lot. Voir « Rendu 3D » plus bas.
 - **Banc d'essai de rendu** (`bench.lisp`) : 10 000 sprites par `DrawTexturePro` ou par `rlgl`. Voir [docs/mesures.md](docs/mesures.md).
 
 ## Prérequis
@@ -214,25 +214,31 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
 **Une image :**
 
 ```lisp
+(camera-look camera (mouse-delta-x) (mouse-delta-y) sensitivity) ; dans update
 (ensure-render-target target w h)          ; (render-target-size) : *render-height* px de haut
-(camera-update camera (/ w (float h)))
+(camera-update camera (/ w (float h)))     ; matrices et cône de vue
 (begin-3d target r g b)                    ; vide le lot 2D, framebuffer, profondeur
-(let ((shader (use-ps1-shader target fog-r fog-g fog-b)))
-  (draw-mesh shader mesh texture-id (camera-view-projection camera))
+(let ((shader (use-ps1-shader target camera lights fog-r fog-g fog-b)))
+  (draw-mesh-culled shader chunk (atlas-texture atlas) camera) ; un par chunk statique
+  (draw-mesh shader mesh texture-id model)                    ; MODEL : mat4, ou NIL
   (sprite-batch-begin batch camera)
   (sprite-batch-add batch x y z width height u0 v0 u1 v1 r g b) ; autant que voulu
-  (sprite-batch-draw batch shader sprite-texture-id (camera-view-projection camera)))
+  (sprite-batch-draw batch shader (atlas-texture sprites)))
 (end-3d)
 (blit-render-target target 0 0 *window-width* *window-height*) ; puis l'interface 2D
 ```
 
-**Au chargement :** `make-mesh-builder`, `builder-face` / `builder-quad`, puis `load-mesh` ; `load-texture-rgba` ; `make-sprite-batch`. Libérer avec `unload-mesh`, `unload-texture-id`, `unload-sprite-batch`, `release-render-target`.
+**Au chargement :** `make-mesh-builder`, `builder-face` / `builder-quad`, puis `load-mesh` (un constructeur réutilisé pour tous les chunks) ; `load-atlas` et `atlas-uv` ; `make-light-set` et `lights-add` ; `make-sprite-batch`. Libérer avec `unload-mesh`, `unload-atlas`, `unload-sprite-batch`, `release-render-target`.
+
+**Lumières :** un `light-set` tient jusqu'à 64 lumières ponctuelles (position, rayon, couleur pouvant dépasser 1) et une ambiante (`lights-ambient`). À chaque image, le shader reçoit les 8 plus proches de la caméra (`+max-shader-lights+`), selon la distance moins le rayon. `lights-move` et `lights-set-color` les animent sans allocation. Éclairage par sommet (Gouraud) : découper les faces (`divisions`) pour qu'il soit assez fin. Les sprites n'ont pas de normale : la lumière les éclaire selon la distance seulement ; une couleur de sprite au-dessus de 1 le fait briller (flamme).
+
+**Tramage :** `*dithering*` (1 par défaut) réduit chaque canal à `*color-levels*` niveaux (32, les 15 bits de la PS1) avec un tramage ordonné 4×4.
 
 **Conventions :**
 
 - matrices `mat4` : `(simple-array single-float (16))` rangées par colonnes ; fonctions en `!` qui écrivent dans leur premier argument ;
 - main droite, Y vers le haut ; lacet 0 vers -Z, croissant vers la droite ;
-- sommet : position, UV, couleur RGB, 8 flottants ; indices sur 16 bits, 65 536 sommets au plus par maillage ;
+- sommet : position, UV, couleur RGB, normale, 11 flottants ; la normale d'un quad est calculée d'après ses coins (`:normals nil` pour des sprites) ; indices sur 16 bits, 65 536 sommets au plus par maillage ;
 - quads dans le sens trigonométrique vus de face (rlgl élimine les faces arrière).
 
 **Règles :**

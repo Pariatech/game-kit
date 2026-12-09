@@ -275,6 +275,7 @@ Thread principal."
     ;; la correction pour ne pas la répéter à chaque image.
     (unless (console-error-p)
       (timed (:console) (guarded :console (console-update))))
+    (sample-mouse-delta *paused*)
     (let ((dt (next-dt)))
       (when dt (timed (:update) (run-update dt))))
     ;; WITH-DRAWING n'est pas utilisé : END-DRAWING (envoi au GPU, échange des
