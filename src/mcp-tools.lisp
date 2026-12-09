@@ -427,7 +427,7 @@ l'état après l'action."
 ;;; game_benchmark, game_profile (le travail est fait dans bench.lisp)
 
 (define-mcp-tool "game_benchmark"
-    ((variant "variant" "string" "pro (DrawTexturePro) ou rlgl (sommets envoyés par rlgl). pro par défaut." :enum ("pro" "rlgl"))
+    ((variant "variant" "string" "pro (DrawTexturePro), rlgl (sommets envoyés par rlgl) ou scene (la scène du jeu telle quelle, sans sprites). pro par défaut." :enum ("pro" "rlgl" "scene"))
      (count "count" "integer" "Nombre de sprites (10000 par défaut).")
      (seconds "seconds" "number" "Durée de la mesure après une seconde de chauffe (5 par défaut)."))
     "Banc d'essai de rendu : dessine COUNT sprites pivotés tirés d'un atlas, sans
@@ -439,7 +439,7 @@ La fenêtre doit être visible : macOS ralentit une fenêtre cachée."
 
 (define-mcp-tool "game_profile"
     ((seconds "seconds" "number" "Durée du profilage (5 par défaut).")
-     (variant "variant" "string" "Si donné, profile le banc d'essai de rendu avec cette variante." :enum ("pro" "rlgl"))
+     (variant "variant" "string" "Si donné, profile le banc d'essai de rendu avec cette variante (scene : le jeu, sans limite d'images par seconde)." :enum ("pro" "rlgl" "scene"))
      (count "count" "integer" "Sprites du banc d'essai (10000 par défaut).")
      (max "max" "integer" "Nombre de fonctions listées (30 par défaut).")
      (mode "mode" "string" "cpu (temps, par défaut) ou alloc (allocations, par zones de 64 ko)." :enum ("cpu" "alloc")))

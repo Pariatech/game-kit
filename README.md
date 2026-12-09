@@ -36,6 +36,7 @@ Noyau d'un jeu en Common Lisp (SBCL, raylib) que Claude Code modifie **à chaud*
 - **Scènes** (`scene.lisp`) : protocole `scene-update`, `scene-draw`, `scene-enter`, `scene-exit` et `scene-snapshot`, avec `game-state` et `change-scene`.
 - **Horloge à pas fixe** (`fixed-clock.lisp`) : simulation déterministe à N ticks par seconde, vitesse réglable, interpolation du dessin.
 - **Générateur à graine** (`rng.lisp`) : PCG32 sans allocation. Même suite d'une version de SBCL à l'autre.
+- **Rendu 3D sans allocation** (`math3d.lisp`, `render3d.lisp`, `billboard.lisp`) : maths 3D en tableaux préalloués, maillages sur le GPU par rlgl, cible basse résolution, caméra à la première personne, shader PS1, sprites face caméra en un lot. Voir « Rendu 3D » plus bas.
 - **Banc d'essai de rendu** (`bench.lisp`) : 10 000 sprites par `DrawTexturePro` ou par `rlgl`. Voir [docs/mesures.md](docs/mesures.md).
 
 ## Prérequis
@@ -206,6 +207,43 @@ Mesures et explications dans [docs/mesures.md](docs/mesures.md).
 - **Pas de `format` pour un nombre qui change à chaque image** : utiliser `write-integer-into` dans un tampon de `make-text-buffer`.
 - **Vérifier** avec `game_profile` en mode `alloc`.
 
+## Rendu 3D
+
+Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawler).
+
+**Une image :**
+
+```lisp
+(ensure-render-target target w h)          ; (render-target-size) : *render-height* px de haut
+(camera-update camera (/ w (float h)))
+(begin-3d target r g b)                    ; vide le lot 2D, framebuffer, profondeur
+(let ((shader (use-ps1-shader target fog-r fog-g fog-b)))
+  (draw-mesh shader mesh texture-id (camera-view-projection camera))
+  (sprite-batch-begin batch camera)
+  (sprite-batch-add batch x y z width height u0 v0 u1 v1 r g b) ; autant que voulu
+  (sprite-batch-draw batch shader sprite-texture-id (camera-view-projection camera)))
+(end-3d)
+(blit-render-target target 0 0 *window-width* *window-height*) ; puis l'interface 2D
+```
+
+**Au chargement :** `make-mesh-builder`, `builder-face` / `builder-quad`, puis `load-mesh` ; `load-texture-rgba` ; `make-sprite-batch`. Libérer avec `unload-mesh`, `unload-texture-id`, `unload-sprite-batch`, `release-render-target`.
+
+**Conventions :**
+
+- matrices `mat4` : `(simple-array single-float (16))` rangées par colonnes ; fonctions en `!` qui écrivent dans leur premier argument ;
+- main droite, Y vers le haut ; lacet 0 vers -Z, croissant vers la droite ;
+- sommet : position, UV, couleur RGB, 8 flottants ; indices sur 16 bits, 65 536 sommets au plus par maillage ;
+- quads dans le sens trigonométrique vus de face (rlgl élimine les faces arrière).
+
+**Règles :**
+
+- **Liaisons rlgl propres à game-kit** (`%rl-…`, d'après `rlgl.h` de raylib 6) : celles de cl-raylib visent raylib 5 (`rlLoadShaderCode` est devenu `rlLoadShaderProgram`, `rlLoadFramebuffer` ne prend plus d'arguments).
+- **Matrices en `vec4[4]`** : `rlSetUniformMatrix` prend une `Matrix` par valeur, et `glUniformMatrix4fv` n'est pas exporté par la bibliothèque OpenGL de Windows.
+- **Une liaison qui prend un pointeur et sert à chaque image est `inline`** : sinon le pointeur (SAP) est mis en boîte, 16 octets par appel.
+- **Textures affines :** près de la caméra (`*affine-fade-start*`, `*affine-fade-end*`) le shader revient à une texture correcte : un triangle dont un sommet est derrière la caméra n'a pas d'interpolation affine sensée. Découper les grandes faces (`builder-face` … `divisions`) en morceaux plus petits que `*affine-fade-start*`.
+- **Atlas :** rentrer les UV d'un demi-texel, sinon l'arrondi lit la case voisine aux jointures.
+- **Shader rechargeable :** modifier `*ps1-vertex-shader*` ou `*ps1-fragment-shader*` puis `game_reload` le recompile à l'image suivante.
+
 ## Règles du jeu hôte
 
 - **raylib :** ne jamais l'appeler hors du thread principal ; passer par `call-in-main-thread`.
@@ -234,7 +272,8 @@ Les suites couvrent :
 - le générateur ;
 - l'horloge ;
 - le texte sans allocation ;
-- la souris simulée.
+- la souris simulée ;
+- les maths 3D et le constructeur de maillage (sans allocation).
 
 Tout tourne sans fenêtre.
 

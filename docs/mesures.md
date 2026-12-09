@@ -123,3 +123,28 @@ Deux régiments de 500 piquiers sur 8 rangs, au contact après une charge (envir
 | Octets alloués sur 60 ticks | 0 |
 
 Rythme des pertes, deux régiments de 160 au contact : environ 0,7 mort par seconde de chaque côté, la moitié d'un régiment en deux minutes. Sans moral, rien n'arrête encore le combat.
+
+## Rendu 3D, jalon 0 de rogue-dungeon-crawler (2026-12-09)
+
+**Machine :** Apple M4 Pro, macOS 27, SBCL 2.6.10, raylib 6 (rlgl 6.0). Fenêtre 1280×800, cible 3D 432×270 remise à l'échelle.
+
+**Scène :** étage de 24×17 cases (sol, murs, plafond découpés en morceaux de 1,25 m, 4 500 indices), un cube texturé qui tourne, 2 000 sprites face caméra en un lot, shader PS1 (arrondi des sommets, texture affine, brouillard). Mesure par `game_benchmark` variante `scene`, 5 s sans limite d'images par seconde, fenêtre visible sans le focus.
+
+| Mesure | Résultat |
+| --- | --- |
+| `draw` moyen (CPU) | 0,19 ms (99e centile 0,23 ms) |
+| `end_drawing` moyen | 0,23 ms (99e centile 1,8 ms) |
+| Image moyenne | 0,43 ms, 2 372 images/s |
+| Octets alloués par image | médiane 0, 1 image sur 1 200 (compteur global) |
+
+Lot de sprites seul (construction, envoi au GPU, dessin ; `game_eval`, 200 appels) :
+
+| Sprites | Temps par lot | Octets |
+| --- | --- | --- |
+| 2 000 | 186 µs | 0 |
+| 10 000 | 614 µs | 0 |
+
+**Allocations trouvées et corrigées :** les liaisons CFFI qui prennent un pointeur (`rlSetUniform`, `rlUpdateVertexBuffer`, `rlDrawVertexArrayElements`) mettaient la SAP en boîte : 32 octets par `draw-mesh`, 98 par `use-ps1-shader`, 229 par image. Déclarées `inline`, elles n'allouent plus (mesure appel par appel, 2 000 répétitions : 0 octet).
+
+**Textures affines :** l'interpolation affine extrapole les UV quand un sommet du triangle est derrière la caméra (des cases voisines de l'atlas apparaissaient au plafond tout proche). Ce n'est pas propre au pilote : `noperspective` et l'astuce UV × w / w donnent la même chose. Correction : texture correcte en perspective en deçà de 2 m, affine au-delà de 3,5 m, et faces découpées en morceaux de 1,25 m.
+

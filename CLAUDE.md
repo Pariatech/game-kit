@@ -13,7 +13,10 @@ Noyau réutilisable d'un jeu Common Lisp (SBCL, raylib) modifiable à chaud par 
 - `console.lisp` : console reliée à Claude.
 - `rng.lisp`, `fixed-clock.lisp` : générateur PCG32, horloge à pas fixe.
 - `scene.lisp` : scènes, `game-state`, `make-game-state`, `change-scene`.
-- `bench.lisp` : `game_benchmark`, `game_profile`.
+- `bench.lisp` : `game_benchmark` (variante `scene` : la scène du jeu), `game_profile`.
+- `math3d.lisp` : vecteurs en valeurs multiples, `mat4` par colonnes, fonctions `!` sans allocation.
+- `render3d.lisp` : liaisons rlgl de raylib 6 (`%rl-…`), constructeur de maillage, maillages GPU, textures, cible basse résolution, `camera3d`, shader PS1.
+- `billboard.lisp` : sprites face caméra en un lot (`sprite-batch`).
 
 ## Règles
 - Rien de propre à un jeu ici : un réglage de jeu passe par un paramètre de `run-game` ou une variable spéciale exportée.

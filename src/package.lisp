@@ -41,4 +41,26 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    ;; Générateur à graine (rng.lisp)
    #:rng #:make-rng #:copy-rng #:rng-next #:rng-below #:rng-float #:rng-range
    ;; Banc d'essai de rendu (bench.lisp)
-   #:run-benchmark #:run-profile))
+   #:run-benchmark #:run-profile
+   ;; Maths 3D (math3d.lisp)
+   #:mat4 #:make-mat4 #:mat4-identity! #:mat4-mul! #:mat4-perspective!
+   #:mat4-look-at! #:mat4-translation! #:mat4-rotation-y! #:mat4-transform-point
+   #:vec3-dot #:vec3-cross #:vec3-length #:vec3-normalize #:yaw-pitch-forward
+   ;; Rendu 3D (render3d.lisp)
+   #:with-array-pointer
+   #:mesh-builder #:make-mesh-builder #:builder-reset #:builder-quad #:builder-face
+   #:builder-vertex-count #:builder-index-count #:builder-quad-capacity
+   #:mesh #:load-mesh #:update-mesh #:unload-mesh #:mesh-index-count
+   #:load-texture-rgba #:unload-texture-id
+   #:render-target #:ensure-render-target #:release-render-target #:render-target-size
+   #:target-width #:target-height #:*render-height*
+   #:begin-3d #:end-3d #:blit-render-target
+   #:camera3d #:camera-x #:camera-y #:camera-z #:camera-yaw #:camera-pitch
+   #:camera-fov #:camera-near #:camera-far #:camera-update #:camera-right
+   #:camera-view #:camera-projection #:camera-view-projection
+   #:ps1-shader #:use-ps1-shader #:draw-mesh
+   #:*ps1-vertex-shader* #:*ps1-fragment-shader*
+   #:*fog-start* #:*fog-end* #:*affine-textures* #:*affine-fade-start* #:*affine-fade-end*
+   ;; Sprites face caméra (billboard.lisp)
+   #:sprite-batch #:make-sprite-batch #:unload-sprite-batch #:sprite-batch-begin
+   #:sprite-batch-add #:sprite-batch-count #:sprite-batch-draw))

@@ -18,7 +18,9 @@
 (defparameter *atlas-cells* 4 "Cases de l'atlas, côte à côte.")
 (defparameter *sprite-size* 16.0f0 "Côté d'un sprite à l'écran, en pixels.")
 (defparameter *bench-seed* 42)
-(defparameter *bench-variants* '("pro" "rlgl"))
+(defparameter *bench-variants* '("pro" "rlgl" "scene")
+  "Variantes du banc d'essai. scene : pas de sprites, on mesure la scène du jeu
+telle qu'elle est, sans limite d'images par seconde.")
 
 (defclass sprite-bench ()
   ((variant :initarg :variant :reader bench-variant)
@@ -168,8 +170,9 @@ vers le haut, pour que la rotation se voie."
   "Remplace le dessin du jeu par le banc d'essai, sans limite d'images par
 seconde. Thread principal."
   (stop-bench)
-  (setf *bench* (make-sprite-bench variant count)
-        *draw-override* #'draw-bench)
+  (unless (string= variant "scene")
+    (setf *bench* (make-sprite-bench variant count)
+          *draw-override* #'draw-bench))
   (raylib:set-target-fps 0))
 
 (defun stop-bench ()
@@ -249,7 +252,8 @@ chauffe, puis rend la main au jeu."
         (lambda ()
           (multiple-value-bind (sections frames consed) (timing-stats first)
             (to-json
-             (ht "scene" "sprites" "variant" variant "count" count
+             (ht "scene" (if (string= variant "scene") "jeu" "sprites")
+                 "variant" variant "count" count
                  "frames" frames
                  "fps" (round-to (/ (- *timing-frames* first) seconds) 1)
                  "sections" sections
