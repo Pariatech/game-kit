@@ -4,8 +4,8 @@
 ;;; maillage par chunks.
 ;;;
 ;;; Une cellule est un (UNSIGNED-BYTE 16) : son type dans l'octet bas (0 vide,
-;;; 1 mur ; le jeu en ajoute d'autres, et dit lesquels sont pleins dans
-;;; *SOLID-KINDS*), son matériau dans l'octet haut (le jeu en tire la case
+;;; 1 mur, 2 à 5 escalier ; le jeu en ajoute d'autres, et dit lesquels sont
+;;; pleins dans *SOLID-KINDS*), son matériau dans l'octet haut (le jeu en tire la case
 ;;; d'atlas de chaque face). La cellule (X Y Z) est à l'indice X + W·(Y + H·Z) :
 ;;; X vers l'est, Y vers le haut (niveaux), Z vers le sud. Elle occupe, dans le
 ;;; monde, le cube de côté CELL-SIZE dont le coin bas est ORIGIN + CELL-SIZE·(X Y Z).
@@ -16,6 +16,25 @@
 
 (defconstant +cell-empty+ 0 "Type de cellule vide (air).")
 (defconstant +cell-wall+ 1 "Type de cellule pleine : mur, sol, plafond.")
+(defconstant +cell-stairs-east+ 2
+  "Escalier qui monte vers +X, du bas de la cellule à son haut. Une cellule
+d'escalier n'est pas pleine : on y marche sur une rampe (GRID-FLOOR-HEIGHT), et
+elle se dessine en marches (*STAIRS-STEPS*).")
+(defconstant +cell-stairs-west+ 3 "Escalier qui monte vers -X.")
+(defconstant +cell-stairs-south+ 4 "Escalier qui monte vers +Z.")
+(defconstant +cell-stairs-north+ 5 "Escalier qui monte vers -Z.")
+
+(defparameter *stairs-steps* 4 "Marches dessinées par cellule d'escalier.")
+
+(declaim (inline stairs-kind-p))
+(defun stairs-kind-p (kind)
+  (declare (type (unsigned-byte 8) kind))
+  (<= +cell-stairs-east+ kind +cell-stairs-north+))
+
+(defun stairs-direction (kind)
+  "Direction de montée d'un escalier : DX DZ (entiers)."
+  (ecase kind
+    (2 (values 1 0)) (3 (values -1 0)) (4 (values 0 1)) (5 (values 0 -1))))
 
 (defvar *solid-kinds*
   (let ((kinds (make-array 256 :element-type 'bit :initial-element 0)))
@@ -125,6 +144,42 @@ font CHUNK-WIDTH × CHUNK-HEIGHT × CHUNK-WIDTH cellules."))
   (multiple-value-bind (cx cy cz) (grid-cell-coords grid x y z)
     (grid-solid-p grid cx cy cz)))
 
+;;; Hauteur du sol
+
+(declaim (ftype (function (grid single-float single-float single-float &optional fixnum t)
+                          (values single-float &optional))
+                grid-floor-height))
+(defun grid-floor-height (grid x y z &optional (depth 2) (ramps t))
+  "Hauteur (Y du monde) de la surface où l'on se tient en (X Z), en cherchant
+vers le bas depuis la cellule qui contient (X Y Z), sur DEPTH cellules de plus :
+le dessus d'une cellule pleine, ou la rampe d'un escalier (RAMPS NIL : les
+escaliers sont ignorés, on cherche dessous). Rien de trouvé :
+MOST-NEGATIVE-SINGLE-FLOAT (vide). Sans allocation."
+  (declare (optimize speed) (type single-float x y z) (type fixnum depth))
+  (multiple-value-bind (cx cy cz) (grid-cell-coords grid x y z)
+    (declare (type fixnum cx cy cz))
+    (let ((size (grid-cell-size grid)))
+      (declare (type single-float size))
+      (loop for level of-type fixnum from cy downto (- cy depth)
+            do (let ((kind (cell-kind (grid-cell grid cx level cz)))
+                     (bottom (+ (the single-float (grid-origin-y grid)) (* size (float level 1f0)))))
+                 (declare (type single-float bottom))
+                 (cond ((and ramps (stairs-kind-p kind))
+                        ;; Part de la cellule parcourue dans le sens de la montée.
+                        (let* ((local-x (- (/ (- x (the single-float (grid-origin-x grid))) size)
+                                           (float cx 1f0)))
+                               (local-z (- (/ (- z (the single-float (grid-origin-z grid))) size)
+                                           (float cz 1f0)))
+                               (rise (case kind
+                                       (2 local-x) (3 (- 1f0 local-x))
+                                       (4 local-z) (t (- 1f0 local-z)))))
+                          (declare (type single-float local-x local-z rise))
+                          (return-from grid-floor-height
+                            (+ bottom (* size (max 0f0 (min 1f0 rise)))))))
+                       ((= 1 (sbit (the simple-bit-vector *solid-kinds*) kind))
+                        (return-from grid-floor-height (+ bottom size))))))
+      most-negative-single-float)))
+
 ;;; Rayon DDA (Amanatides et Woo)
 
 (defun grid-raycast (grid ox oy oz dx dy dz max-distance)
@@ -209,12 +264,63 @@ d'une cellule pleine qui regarde une cellule vide de la grille."
                                                  (not (grid-solid-p grid nx ny nz)))
                                          do (funcall function x y z face)))))))
 
+(defun %map-chunk-stairs (grid chunk-x chunk-y chunk-z function)
+  "Appelle FUNCTION (x y z) pour chaque cellule d'escalier du chunk."
+  (let* ((cw (grid-chunk-width grid)) (ch (grid-chunk-height grid))
+         (x0 (* chunk-x cw)) (y0 (* chunk-y ch)) (z0 (* chunk-z cw)))
+    (loop for z from z0 below (min (grid-depth grid) (+ z0 cw))
+          do (loop for y from y0 below (min (grid-height grid) (+ y0 ch))
+                   do (loop for x from x0 below (min (grid-width grid) (+ x0 cw))
+                            when (stairs-kind-p (cell-kind (grid-cell grid x y z)))
+                              do (funcall function x y z))))))
+
 (defun grid-chunk-face-count (grid chunk-x chunk-y chunk-z)
-  "Faces visibles du chunk (sans découpe)."
+  "Faces visibles du chunk (sans découpe), marches d'escalier comprises (4 par
+marche)."
   (let ((count 0))
     (%map-chunk-faces grid chunk-x chunk-y chunk-z
                       (lambda (x y z face) (declare (ignore x y z face)) (incf count)))
+    (%map-chunk-stairs grid chunk-x chunk-y chunk-z
+                       (lambda (x y z) (declare (ignore x y z)) (incf count (* 4 *stairs-steps*))))
     count))
+
+(defun %build-stairs (builder grid x y z face-uv)
+  "Marches de la cellule d'escalier (X Y Z) : dessus, contremarche et deux
+côtés de chaque marche, sans découpe. Les UV viennent de FACE-UV, avec le
+numéro de la face (dessus 2, contremarche tournée vers le bas de l'escalier,
+côtés)."
+  (let* ((cell (grid-cell grid x y z))
+         (size (grid-cell-size grid)) (half (* 0.5f0 size))
+         (n *stairs-steps*) (depth (/ size n)))
+    (multiple-value-bind (dx dz) (stairs-direction (cell-kind cell))
+      (multiple-value-bind (cx cy cz) (grid-cell-center grid x y z)
+        (let* ((bottom (- cy half))
+               ;; Faces : contremarche vers le bas de l'escalier, côtés de part et d'autre.
+               (riser-face (cond ((= dx 1) 1) ((= dx -1) 0) ((= dz 1) 5) (t 4)))
+               (side-faces (if (/= dx 0) '(4 5) '(0 1))))
+          (flet ((emit (face fcx fcy fcz nx ny nz half-width half-height)
+                   (multiple-value-bind (u0 v0 u1 v1 r g b) (funcall face-uv cell face)
+                     (builder-face builder fcx fcy fcz nx ny nz half-width half-height
+                                   u0 v0 u1 v1 (or r 1f0) (or g 1f0) (or b 1f0)))))
+            (dotimes (k n)
+              (let* ((along (+ (- half) (* depth (+ k 0.5f0)))) ; centre de la marche, sur l'axe de montée
+                     (top (+ bottom (* depth (1+ k))))
+                     (mx (+ cx (* dx along))) (mz (+ cz (* dz along))))
+                ;; Dessus : sur X, demi-largeur le long de X ; sur Z, le long de Z.
+                (if (/= dx 0)
+                    (emit 2 mx top mz 0f0 1f0 0f0 (* 0.5f0 depth) half)
+                    (emit 2 mx top mz 0f0 1f0 0f0 half (* 0.5f0 depth)))
+                ;; Contremarche : de la marche précédente jusqu'au dessus de celle-ci.
+                (emit riser-face (- mx (* dx 0.5f0 depth)) (- top (* 0.5f0 depth))
+                      (- mz (* dz 0.5f0 depth))
+                      (float (- dx) 1f0) 0f0 (float (- dz) 1f0) half (* 0.5f0 depth))
+                ;; Côtés : le bloc de la marche, du bas de la cellule à son dessus.
+                (dolist (face side-faces)
+                  (destructuring-bind (sx sy sz) (nth face *grid-face-directions*)
+                    (declare (ignore sy))
+                    (emit face (+ mx (* sx half)) (* 0.5f0 (+ bottom top)) (+ mz (* sz half))
+                          (float sx 1f0) 0f0 (float sz 1f0)
+                          (* 0.5f0 depth) (* 0.5f0 (- top bottom)))))))))))))
 
 (defun grid-max-chunk-faces (grid)
   "Plus grand nombre de faces visibles d'un chunk de GRID : la taille d'un
@@ -230,7 +336,8 @@ constructeur qui les servira tous est ce nombre × DIVISIONS²."
   "Remplit BUILDER (vidé d'abord) avec les faces visibles du chunk (CHUNK-X
 CHUNK-Y CHUNK-Z) : chaque face d'une cellule pleine qui regarde une cellule vide.
 FACE-UV reçoit la cellule et le numéro de face (voir *GRID-FACE-DIRECTIONS*) et
-renvoie U0 V0 U1 V1, plus R G B en option (teinte, 1 par défaut). DIVISIONS
+renvoie U0 V0 U1 V1, plus R G B en option (teinte, 1 par défaut). Les cellules
+d'escalier ajoutent leurs marches (FACE-UV reçoit alors la cellule d'escalier). DIVISIONS
 découpe chaque face (voir BUILDER-FACE). Renvoie BUILDER."
   (builder-reset builder)
   (let ((half (* 0.5f0 (grid-cell-size grid))))
@@ -244,5 +351,7 @@ découpe chaque face (voir BUILDER-FACE). Renvoie BUILDER."
              (builder-face builder
                            (+ cx (* dx half)) (+ cy (* dy half)) (+ cz (* dz half))
                            (float dx 1f0) (float dy 1f0) (float dz 1f0) half half
-                           u0 v0 u1 v1 (or r 1f0) (or g 1f0) (or b 1f0) divisions)))))))
+                           u0 v0 u1 v1 (or r 1f0) (or g 1f0) (or b 1f0) divisions))))))
+    (%map-chunk-stairs grid chunk-x chunk-y chunk-z
+                       (lambda (x y z) (%build-stairs builder grid x y z face-uv))))
   builder)

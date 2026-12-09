@@ -26,6 +26,7 @@ sans allocation, scènes, horloge à pas fixe, générateur à graine."
                (:file "billboard")
                (:file "grid")
                (:file "collide")
+               (:file "spatial")
                (:file "ecs")))
 
 (asdf:defsystem #:game-kit/tests

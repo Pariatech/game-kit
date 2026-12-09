@@ -82,8 +82,14 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:grid-cell-coords #:grid-cell-center #:grid-raycast
    #:*grid-face-directions* #:grid-chunk-counts #:grid-cell-chunk
    #:grid-chunk-face-count #:grid-max-chunk-faces #:grid-build-chunk
+   #:+cell-stairs-east+ #:+cell-stairs-west+ #:+cell-stairs-south+ #:+cell-stairs-north+
+   #:*stairs-steps* #:stairs-kind-p #:stairs-direction #:grid-floor-height
    ;; Collisions (collide.lisp)
    #:grid-cylinder-blocked-p #:grid-move-cylinder
+   #:*gravity* #:*step-height* #:grid-move-actor #:grid-support-height
+   ;; Hachage spatial (spatial.lisp)
+   #:spatial-hash #:make-spatial-hash #:spatial-hash-clear #:spatial-hash-insert
+   #:spatial-hash-count #:do-spatial-hash
    ;; ECS (ecs.lisp)
    #:+no-entity+ #:world #:make-world #:world-clear #:world-capacity
    #:world-entity-count #:world-high-water

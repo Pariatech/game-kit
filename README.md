@@ -38,7 +38,8 @@ Noyau d'un jeu en Common Lisp (SBCL, raylib) que Claude Code modifie **à chaud*
 - **Générateur à graine** (`rng.lisp`) : PCG32 sans allocation. Même suite d'une version de SBCL à l'autre.
 - **Rendu 3D sans allocation** (`math3d.lisp`, `render3d.lisp`, `billboard.lisp`) : maths 3D en tableaux préalloués, maillages sur le GPU par rlgl avec élimination hors du cône de vue, cible basse résolution, caméra à la première personne, lumières ponctuelles par sommet, atlas, shader PS1 (tramage, brouillard), sprites face caméra en un lot. Voir « Rendu 3D » plus bas.
 - **Monde en grille** (`grid.lisp`) : grille 3D de cellules (type et matériau sur 16 bits), requêtes sans allocation, rayon DDA, maillage par chunks. Voir « Grille, collisions et ECS » plus bas.
-- **Collisions** (`collide.lisp`) : cylindre contre la grille, résolu axe par axe (glissement le long des murs).
+- **Collisions** (`collide.lisp`) : cylindre contre la grille, résolu axe par axe (glissement le long des murs) ; acteur avec gravité, marches, escaliers et saut.
+- **Hachage spatial** (`spatial.lisp`) : voisins d'un point sans tout parcourir, préalloué.
 - **ECS** (`ecs.lisp`) : entités en handles à génération, composants en tableaux typés (SoA), requêtes sans allocation, colonnes refaites au rechargement.
 - **Banc d'essai de rendu** (`bench.lisp`) : 10 000 sprites par `DrawTexturePro` ou par `rlgl`. Voir [docs/mesures.md](docs/mesures.md).
 
@@ -269,9 +270,21 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
 ```
 
 - Une cellule est pleine si le bit de son type vaut 1 dans `*solid-kinds*` (le jeu y marque ses propres types).
+- **Escaliers :** `+cell-stairs-east+`, `-west+`, `-south+`, `-north+` (2 à 5) montent d'une cellule entière dans leur direction. Pas pleins : on y marche sur une rampe, et ils se dessinent en `*stairs-steps*` marches. `grid-floor-height grid x y z` donne la hauteur du sol sous un point (dessus d'une cellule pleine ou rampe), en cherchant quelques cellules vers le bas.
 - Maillage : `grid-build-chunk builder grid cx cy cz face-uv :divisions d` remplit le constructeur avec chaque face d'une cellule pleine qui regarde une cellule vide de la grille. `face-uv` reçoit la cellule et le numéro de face (0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z) et renvoie `u0 v0 u1 v1` (plus `r g b` en option). Taille du constructeur : `(grid-max-chunk-faces grid)` × d². `grid-chunk-counts` donne le nombre de chunks, `grid-cell-chunk` le chunk d'une cellule (à reconstruire quand elle change).
 
 **Collisions** (`collide.lisp`) : un acteur est un cylindre (base `x y z`, rayon, hauteur). `grid-cylinder-blocked-p` dit s'il touche une cellule pleine ; `grid-move-cylinder grid x y z radius height dx dz` renvoie le nouveau `x`, le nouveau `z` et vrai si un axe a été bloqué. Un pas plus long que le rayon peut traverser un mur mince : découper les grands déplacements.
+
+`grid-move-actor grid x y z vy radius height dx dz dt on-ground` fait un pas complet : horizontal axe par axe en montant au besoin une marche (`*step-height*`, 0,7 m), puis pesanteur (`*gravity*`), atterrissage sur le sol ou une rampe, tête contre le plafond ; au sol, il reste collé en descendant un escalier. Renvoie `x y z vy au-sol bloqué`. Pour sauter : une `vy` positive.
+
+**Hachage spatial** (`spatial.lisp`) :
+
+```lisp
+(make-spatial-hash width depth cell-size capacity)  ; zone de WIDTH × DEPTH m
+(spatial-hash-clear hash)                            ; à chaque tick
+(spatial-hash-insert hash index x z)
+(do-spatial-hash (item hash x z radius) ...)         ; candidats : mesurer la vraie distance
+```
 
 **ECS** (`ecs.lisp`) :
 
