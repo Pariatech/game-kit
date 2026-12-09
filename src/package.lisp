@@ -72,4 +72,22 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:*fog-start* #:*fog-end* #:*affine-textures* #:*affine-fade-start* #:*affine-fade-end*
    ;; Sprites face caméra (billboard.lisp)
    #:sprite-batch #:make-sprite-batch #:unload-sprite-batch #:sprite-batch-begin
-   #:sprite-batch-add #:sprite-batch-count #:sprite-batch-draw))
+   #:sprite-batch-add #:sprite-batch-count #:sprite-batch-draw
+   ;; Monde en grille (grid.lisp)
+   #:cell #:cell-array #:+cell-empty+ #:+cell-wall+ #:*solid-kinds*
+   #:make-cell #:cell-kind #:cell-material
+   #:grid #:make-grid #:grid-width #:grid-height #:grid-depth #:grid-cell-size
+   #:grid-origin-x #:grid-origin-y #:grid-origin-z #:grid-chunk-width #:grid-chunk-height
+   #:grid-cells #:grid-in-bounds-p #:grid-cell #:grid-solid-p #:grid-solid-at-p
+   #:grid-cell-coords #:grid-cell-center #:grid-raycast
+   #:*grid-face-directions* #:grid-chunk-counts #:grid-cell-chunk
+   #:grid-chunk-face-count #:grid-max-chunk-faces #:grid-build-chunk
+   ;; Collisions (collide.lisp)
+   #:grid-cylinder-blocked-p #:grid-move-cylinder
+   ;; ECS (ecs.lisp)
+   #:+no-entity+ #:world #:make-world #:world-clear #:world-capacity
+   #:world-entity-count #:world-high-water
+   #:define-component #:component-id #:components-mask
+   #:entity-index #:entity-generation #:entity-handle #:entity-alive-p
+   #:spawn-entity #:despawn-entity #:add-component #:remove-component
+   #:has-component-p #:do-entities))

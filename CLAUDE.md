@@ -17,6 +17,9 @@ Noyau réutilisable d'un jeu Common Lisp (SBCL, raylib) modifiable à chaud par 
 - `math3d.lisp` : vecteurs en valeurs multiples, `mat4` par colonnes, fonctions `!` sans allocation.
 - `render3d.lisp` : liaisons rlgl de raylib 6 (`%rl-…`), constructeur de maillage, maillages GPU (boîte englobante), textures, atlas, cible basse résolution, `camera3d` (regard, cône de vue), lumières (`light-set`), shader PS1 (Gouraud, tramage, brouillard).
 - `billboard.lisp` : sprites face caméra en un lot (`sprite-batch`).
+- `grid.lisp` : grille 3D de cellules, `grid-raycast` (DDA), maillage par chunks (`grid-build-chunk`).
+- `collide.lisp` : cylindre contre la grille (`grid-move-cylinder`).
+- `ecs.lisp` : monde, handles à génération, `define-component` (colonnes SoA), `do-entities`, reconstruction au rechargement.
 
 ## Règles
 - Rien de propre à un jeu ici : un réglage de jeu passe par un paramètre de `run-game` ou une variable spéciale exportée.

@@ -37,6 +37,9 @@ Noyau d'un jeu en Common Lisp (SBCL, raylib) que Claude Code modifie **à chaud*
 - **Horloge à pas fixe** (`fixed-clock.lisp`) : simulation déterministe à N ticks par seconde, vitesse réglable, interpolation du dessin.
 - **Générateur à graine** (`rng.lisp`) : PCG32 sans allocation. Même suite d'une version de SBCL à l'autre.
 - **Rendu 3D sans allocation** (`math3d.lisp`, `render3d.lisp`, `billboard.lisp`) : maths 3D en tableaux préalloués, maillages sur le GPU par rlgl avec élimination hors du cône de vue, cible basse résolution, caméra à la première personne, lumières ponctuelles par sommet, atlas, shader PS1 (tramage, brouillard), sprites face caméra en un lot. Voir « Rendu 3D » plus bas.
+- **Monde en grille** (`grid.lisp`) : grille 3D de cellules (type et matériau sur 16 bits), requêtes sans allocation, rayon DDA, maillage par chunks. Voir « Grille, collisions et ECS » plus bas.
+- **Collisions** (`collide.lisp`) : cylindre contre la grille, résolu axe par axe (glissement le long des murs).
+- **ECS** (`ecs.lisp`) : entités en handles à génération, composants en tableaux typés (SoA), requêtes sans allocation, colonnes refaites au rechargement.
 - **Banc d'essai de rendu** (`bench.lisp`) : 10 000 sprites par `DrawTexturePro` ou par `rlgl`. Voir [docs/mesures.md](docs/mesures.md).
 
 ## Prérequis
@@ -250,6 +253,46 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
 - **Textures affines** (désactivées par défaut, `*affine-textures*` à 1 pour les activer) : près de la caméra (`*affine-fade-start*`, `*affine-fade-end*`) le shader revient à une texture correcte : un triangle dont un sommet est derrière la caméra n'a pas d'interpolation affine sensée. Découper les grandes faces (`builder-face` … `divisions`) en morceaux plus petits que `*affine-fade-start*`.
 - **Atlas :** rentrer les UV d'un demi-texel, sinon l'arrondi lit la case voisine aux jointures.
 - **Shader rechargeable :** modifier `*ps1-vertex-shader*` ou `*ps1-fragment-shader*` puis `game_reload` le recompile à l'image suivante.
+
+## Grille, collisions et ECS
+
+**Grille** (`grid.lisp`) :
+
+```lisp
+(make-grid width height depth :cell-size 2.5 :origin-y -2.5 :fill +cell-wall+
+           :chunk-width 8 :chunk-height 4)     ; X vers l'est, Y vers le haut, Z vers le sud
+(setf (grid-cell grid x y z) (make-cell +cell-empty+))  ; type (octet bas) et matériau (octet haut)
+(grid-solid-p grid x y z)                      ; hors de la grille : plein
+(grid-cell-coords grid wx wy wz)               ; point du monde → cellule (3 valeurs)
+(grid-cell-center grid x y z)                  ; cellule → centre (3 valeurs)
+(grid-raycast grid ox oy oz dx dy dz max)      ; → touché distance x y z nx ny nz
+```
+
+- Une cellule est pleine si le bit de son type vaut 1 dans `*solid-kinds*` (le jeu y marque ses propres types).
+- Maillage : `grid-build-chunk builder grid cx cy cz face-uv :divisions d` remplit le constructeur avec chaque face d'une cellule pleine qui regarde une cellule vide de la grille. `face-uv` reçoit la cellule et le numéro de face (0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z) et renvoie `u0 v0 u1 v1` (plus `r g b` en option). Taille du constructeur : `(grid-max-chunk-faces grid)` × d². `grid-chunk-counts` donne le nombre de chunks, `grid-cell-chunk` le chunk d'une cellule (à reconstruire quand elle change).
+
+**Collisions** (`collide.lisp`) : un acteur est un cylindre (base `x y z`, rayon, hauteur). `grid-cylinder-blocked-p` dit s'il touche une cellule pleine ; `grid-move-cylinder grid x y z radius height dx dz` renvoie le nouveau `x`, le nouveau `z` et vrai si un axe a été bloqué. Un pas plus long que le rayon peut traverser un mur mince : découper les grands déplacements.
+
+**ECS** (`ecs.lisp`) :
+
+```lisp
+(define-component body
+  "Docstring facultative."
+  (x) (z)                                       ; single-float, initform 0 par défaut
+  (radius :initform 0.35)
+  (health :type fixnum :initform 3))
+(defvar *world* (make-world :capacity 4096))
+(let* ((e (spawn-entity world))                ; handle : index + génération << 16
+       (i (add-component world e 'body)))      ; champs à leur initform ; renvoie l'index
+  (setf (body-x world i) 4.0))
+(do-entities (i world :with (body wanderer))   ; boucle sans allocation sur les vivantes
+  (incf (body-x world i) 0.1))
+(despawn-entity world e)                       ; E devient périmé : (entity-alive-p world e) → NIL
+```
+
+- Accesseurs `(composant-champ world index)` en ligne, avec leur `setf`. `entity-handle` donne le handle d'un index, `world-clear` vide le monde, `+no-entity+` (-1) n'est jamais vivant.
+- 61 composants au plus ; chaque entité a un masque sur 62 bits (un bit par composant, plus « vivante »). Les masques tiennent dans un fixnum : SBCL compile mal, par `compile-file`, un `load-time-value` déclaré `(unsigned-byte 64)`.
+- **Rechargement :** composants et champs gardent leur numéro (par nom). Redéfinir un composant (champ ajouté, type changé) refait les colonnes des mondes vivants, en gardant les valeurs qui tiennent dans le nouveau type ; recompiler ensuite le code qui l'utilise (`game_reload` le fait, les fichiers suivants étant rechargés).
 
 ## Règles du jeu hôte
 
