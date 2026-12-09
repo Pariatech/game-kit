@@ -197,3 +197,21 @@ d'origine, chacun tourné vers la normale."
       (is (near-p (- 1f0 (/ 0.5f0 64)) u1 1f-6))
       (is (near-p (- 1f0 (/ 0.5f0 32)) v1 1f-6)))))
 
+
+(test image-file-reads-as-rgba
+  "Une image écrite par raylib se relit en octets RGBA, ligne du haut d'abord."
+  (let* ((path (merge-pathnames "game-kit-test-image.png" (uiop:temporary-directory)))
+         ;; 3 × 2 pixels, rouge (0xFF0000FF), puis un pixel bleu en (2, 1).
+         (image (raylib:gen-image-color 3 2 '(255 0 0 255))))
+    (unwind-protect
+         (progn
+           (loop for value in '(0 0 255 128) for i from 20
+                 do (setf (cffi:mem-aref (raylib::image-data image) :uint8 i) value))
+           (is (raylib:export-image image (namestring path)))
+           (multiple-value-bind (octets width height) (game-kit:read-image-rgba path)
+             (is (= 3 width))
+             (is (= 2 height))
+             (is (equalp #(255 0 0 255) (subseq octets 0 4)))
+             (is (equalp #(0 0 255 128) (subseq octets 20 24)))))
+      (raylib:unload-image image)
+      (when (probe-file path) (delete-file path)))))

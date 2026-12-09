@@ -228,7 +228,7 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
 (blit-render-target target 0 0 *window-width* *window-height*) ; puis l'interface 2D
 ```
 
-**Au chargement :** `make-mesh-builder`, `builder-face` / `builder-quad`, puis `load-mesh` (un constructeur réutilisé pour tous les chunks) ; `load-atlas` et `atlas-uv` ; `make-light-set` et `lights-add` ; `make-sprite-batch`. Libérer avec `unload-mesh`, `unload-atlas`, `unload-sprite-batch`, `release-render-target`.
+**Au chargement :** `make-mesh-builder`, `builder-face` / `builder-quad`, puis `load-mesh` (un constructeur réutilisé pour tous les chunks) ; `load-atlas` (octets RGBA) ou `load-atlas-file` (fichier PNG, BMP, TGA… lu par `read-image-rgba`, qui n'a pas besoin de fenêtre) et `atlas-uv` ; `make-light-set` et `lights-add` ; `make-sprite-batch`. Libérer avec `unload-mesh`, `unload-atlas`, `unload-sprite-batch`, `release-render-target`.
 
 **Lumières :** un `light-set` tient jusqu'à 64 lumières ponctuelles (position, rayon, couleur pouvant dépasser 1) et une ambiante (`lights-ambient`). À chaque image, le shader reçoit les 8 plus proches de la caméra (`+max-shader-lights+`), selon la distance moins le rayon. `lights-move` et `lights-set-color` les animent sans allocation. Éclairage par sommet (Gouraud) : découper les faces (`divisions`) pour qu'il soit assez fin. Les sprites n'ont pas de normale : la lumière les éclaire selon la distance seulement ; une couleur de sprite au-dessus de 1 le fait briller (flamme).
 

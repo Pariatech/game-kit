@@ -662,6 +662,33 @@ depuis le haut à gauche."))
   (make-instance 'atlas :texture (load-texture-rgba octets width height)
                         :width width :height height :columns columns :rows rows))
 
+(defun read-image-rgba (path)
+  "Lit le fichier image PATH (PNG, BMP, TGA… : ce que LoadImage de raylib
+connaît) en RGBA 8 bits. Renvoie les octets (ligne du haut d'abord), la largeur
+et la hauteur. N'a pas besoin de fenêtre."
+  (let ((path (namestring (truename path))))
+    (let* ((image (raylib:load-image path))
+           (width (raylib::image-width image))
+           (height (raylib::image-height image)))
+      (when (or (cffi:null-pointer-p (raylib::image-data image)) (zerop width))
+        (error "Image illisible : ~a" path))
+      (unwind-protect
+           (let ((colors (raylib:load-image-colors image))
+                 (octets (make-array (* 4 width height) :element-type '(unsigned-byte 8))))
+             (unwind-protect
+                  (dotimes (i (length octets) (values octets width height))
+                    (setf (aref octets i) (cffi:mem-aref colors :uint8 i)))
+               (raylib:unload-image-colors colors)))
+        (raylib:unload-image image)))))
+
+(defun load-atlas-file (path columns rows)
+  "Charge le fichier image PATH en atlas de COLUMNS × ROWS cases. Thread principal."
+  (multiple-value-bind (octets width height) (read-image-rgba path)
+    (unless (and (zerop (mod width columns)) (zerop (mod height rows)))
+      (error "~a : ~a × ~a pixels ne se découpent pas en ~a × ~a cases."
+             path width height columns rows))
+    (load-atlas octets width height columns rows)))
+
 (defun unload-atlas (atlas)
   (unload-texture-id (atlas-texture atlas)))
 

@@ -65,7 +65,7 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:light-set #:make-light-set #:lights-clear #:lights-ambient #:lights-add
    #:lights-move #:lights-set-color #:lights-count #:lights-pick-nearest
    #:+max-shader-lights+
-   #:atlas #:load-atlas #:unload-atlas #:atlas-uv #:atlas-texture
+   #:atlas #:load-atlas #:load-atlas-file #:read-image-rgba #:unload-atlas #:atlas-uv #:atlas-texture
    #:*dithering* #:*color-levels*
    #:ps1-shader #:use-ps1-shader #:draw-mesh
    #:*ps1-vertex-shader* #:*ps1-fragment-shader*
