@@ -440,6 +440,47 @@ rlgl. Le framebuffer a son origine en bas : V est inversé."
     (rlgl:end)
     (rlgl:set-texture 0)))
 
+(defun draw-screen-sprite (target texture x y width height u0 v0 u1 v1 r g b
+                           &optional (pivot-x 0f0) (pivot-y 0f0) (angle 0f0))
+  "Dessine la zone (U0 V0)–(U1 V1) de TEXTURE dans TARGET, par-dessus le rendu
+3D, en pixels de la cible (origine en haut à gauche) : arme en vue subjective.
+Elle prend les gros pixels de la scène. Teinte (R G B) de 0 à 1. Le point
+(PIVOT-X, PIVOT-Y) du sprite, en pixels depuis son coin haut gauche, est posé en
+(X, Y), et le sprite tourne de ANGLE radians autour de lui, dans le sens des
+aiguilles d'une montre. Entre BEGIN-3D et END-3D, après le dessin 3D ; sans
+profondeur."
+  (declare (type single-float x y width height u0 v0 u1 v1 r g b pivot-x pivot-y angle))
+  ;; Le lot 2D de rlgl garde la projection de la fenêtre (en points) : on
+  ;; dessine en points, et le viewport de la cible ramène à ses pixels.
+  (let* ((sx (/ (float *window-width* 1f0) (float (target-width target) 1f0)))
+         (sy (/ (float *window-height* 1f0) (float (target-height target) 1f0)))
+         (c (cos angle)) (s (sin angle))
+         (left (- pivot-x)) (top (- pivot-y))
+         (right (- width pivot-x)) (bottom (- height pivot-y)))
+    (declare (type single-float sx sy c s left top right bottom))
+    (flet ((corner (u v lx ly)
+             (declare (type single-float u v lx ly))
+             (rlgl::texcoord-2f u v)
+             (rlgl:vertex-2f (* sx (+ x (- (* c lx) (* s ly))))
+                             (* sy (+ y (* s lx) (* c ly))))))
+      (declare (inline corner))
+      (%rl-disable-vertex-array)
+      (%rl-disable-shader)
+      (%rl-disable-depth-test)
+      (rlgl:set-texture texture)
+      (rlgl:begin 7)                    ; RL_QUADS
+      (rlgl:color-4ub (min 255 (round (* 255 r))) (min 255 (round (* 255 g)))
+                      (min 255 (round (* 255 b))) 255)
+      (corner u0 v0 left top)
+      (corner u0 v1 left bottom)
+      (corner u1 v1 right bottom)
+      (corner u1 v0 right top)
+      (rlgl:end)
+      (rlgl:set-texture 0)
+      ;; Envoyé maintenant, tant que la cible est active.
+      (%rl-draw-render-batch-active)
+      (values))))
+
 ;;; Caméra
 
 (defclass camera3d ()

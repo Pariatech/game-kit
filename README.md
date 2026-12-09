@@ -223,7 +223,8 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
   (draw-mesh shader mesh texture-id model)                    ; MODEL : mat4, ou NIL
   (sprite-batch-begin batch camera)
   (sprite-batch-add batch x y z width height u0 v0 u1 v1 r g b) ; autant que voulu
-  (sprite-batch-draw batch shader (atlas-texture sprites)))
+  (sprite-batch-draw batch shader (atlas-texture sprites))
+  (draw-screen-sprite target texture x y w h u0 v0 u1 v1 r g b px py angle)) ; arme en vue subjective, en pixels de la cible, tournée autour de (px py)
 (end-3d)
 (blit-render-target target 0 0 *window-width* *window-height*) ; puis l'interface 2D
 ```

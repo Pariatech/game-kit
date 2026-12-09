@@ -56,7 +56,7 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:load-texture-rgba #:unload-texture-id
    #:render-target #:ensure-render-target #:release-render-target #:render-target-size
    #:target-width #:target-height #:*render-height*
-   #:begin-3d #:end-3d #:blit-render-target
+   #:begin-3d #:end-3d #:blit-render-target #:draw-screen-sprite
    #:camera3d #:camera-x #:camera-y #:camera-z #:camera-yaw #:camera-pitch
    #:camera-fov #:camera-near #:camera-far #:camera-update #:camera-right
    #:camera-view #:camera-projection #:camera-view-projection
