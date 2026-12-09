@@ -551,8 +551,8 @@ changent (rechargement de ce fichier)."
 
 (defparameter *fog-start* 6f0 "Distance où le brouillard commence, en mètres.")
 (defparameter *fog-end* 22f0 "Distance où le brouillard couvre tout.")
-(defparameter *affine-textures* 1f0
-  "1 : textures affines (déformées comme sur PS1) ; 0 : correctes en perspective.")
+(defparameter *affine-textures* 0f0
+  "0 : textures correctes en perspective ; 1 : affines (déformées comme sur PS1).")
 (defparameter *affine-fade-start* 2f0
   "En deçà de cette distance (mètres), textures correctes en perspective.")
 (defparameter *affine-fade-end* 3.5f0

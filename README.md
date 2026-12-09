@@ -240,7 +240,7 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
 - **Liaisons rlgl propres à game-kit** (`%rl-…`, d'après `rlgl.h` de raylib 6) : celles de cl-raylib visent raylib 5 (`rlLoadShaderCode` est devenu `rlLoadShaderProgram`, `rlLoadFramebuffer` ne prend plus d'arguments).
 - **Matrices en `vec4[4]`** : `rlSetUniformMatrix` prend une `Matrix` par valeur, et `glUniformMatrix4fv` n'est pas exporté par la bibliothèque OpenGL de Windows.
 - **Une liaison qui prend un pointeur et sert à chaque image est `inline`** : sinon le pointeur (SAP) est mis en boîte, 16 octets par appel.
-- **Textures affines :** près de la caméra (`*affine-fade-start*`, `*affine-fade-end*`) le shader revient à une texture correcte : un triangle dont un sommet est derrière la caméra n'a pas d'interpolation affine sensée. Découper les grandes faces (`builder-face` … `divisions`) en morceaux plus petits que `*affine-fade-start*`.
+- **Textures affines** (désactivées par défaut, `*affine-textures*` à 1 pour les activer) : près de la caméra (`*affine-fade-start*`, `*affine-fade-end*`) le shader revient à une texture correcte : un triangle dont un sommet est derrière la caméra n'a pas d'interpolation affine sensée. Découper les grandes faces (`builder-face` … `divisions`) en morceaux plus petits que `*affine-fade-start*`.
 - **Atlas :** rentrer les UV d'un demi-texel, sinon l'arrondi lit la case voisine aux jointures.
 - **Shader rechargeable :** modifier `*ps1-vertex-shader*` ou `*ps1-fragment-shader*` puis `game_reload` le recompile à l'image suivante.
 
