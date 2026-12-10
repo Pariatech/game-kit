@@ -220,7 +220,8 @@ ou hors d'atteinte."
   "Chemin de (START-X START-Z) à (GOAL-X GOAL-Z) : écrit dans PATH (tableau de
 fixnums) les colonnes X + WIDTH·Z du départ exclu au but inclus, et renvoie
 leur nombre ; NIL sans chemin, ou si la recherche dépasse MAX-NODES colonnes
-visitées ou la taille de PATH. Sans allocation."
+visitées ou la taille de PATH. Second résultat : les colonnes visitées. Sans
+allocation."
   (declare (optimize speed) (type fixnum start-x start-z goal-x goal-z max-nodes)
            (type fixnum-array path))
   (when (and (nav-inside-p nav start-x start-z) (nav-inside-p nav goal-x goal-z))
@@ -245,19 +246,20 @@ visitées ou la taille de PATH. Sans allocation."
         (heap-push nav start (heuristic start))
         (loop (multiple-value-bind (cell key) (heap-pop nav)
                 (declare (type fixnum cell key))
-                (when (< cell 0) (return nil))
+                (when (< cell 0) (return (values nil visited)))
                 (when (= cell goal)
                   ;; Remonte les parents, puis retourne le chemin.
                   (let ((count 0) (at goal))
                     (declare (type fixnum count at))
                     (loop while (/= at start)
-                          do (when (>= count (length path)) (return-from nav-find-path nil))
+                          do (when (>= count (length path))
+                               (return-from nav-find-path (values nil visited)))
                              (setf (aref path count) at count (1+ count) at (aref parent at)))
                     (loop for i of-type fixnum from 0 below (floor count 2)
                           do (rotatef (aref path i) (aref path (- count i 1))))
-                    (return count)))
+                    (return (values count visited))))
                 (when (= key (+ (aref cost cell) (heuristic cell))) ; sinon périmée
-                  (when (> (incf visited) max-nodes) (return nil))
+                  (when (> (incf visited) max-nodes) (return (values nil visited)))
                   (let ((x (mod cell width)) (z (floor cell width))
                         (bits (aref links cell)))
                     (declare (type fixnum x z))
@@ -270,3 +272,128 @@ visitées ou la taille de PATH. Sans allocation."
                             (setf (aref stamp next) search (aref cost next) g
                                   (aref parent next) cell)
                             (heap-push nav next (+ g (heuristic next)))))))))))))))
+
+
+;;; File de requêtes d'A*
+
+;;; Plusieurs demandeurs (des alliés, des ennemis…) veulent un chemin : chacun
+;;; dépose une requête, et PATH-QUEUE-RUN en traite à chaque tick, dans l'ordre
+;;; d'arrivée, tant qu'il reste du budget (en colonnes visitées). Une recherche
+;;; commencée va à son terme (au plus MAX-NODES colonnes) : un tick coûte au plus
+;;; BUDGET plus une recherche. Tout est préalloué : ni requête ni recherche
+;;; n'alloue.
+
+(defconstant +path-none+ 0 "Pas de requête pour ce demandeur.")
+(defconstant +path-pending+ 1 "En attente de son tour.")
+(defconstant +path-found+ 2 "Chemin trouvé (PATH-QUEUE-PATH).")
+(defconstant +path-failed+ 3 "Pas de chemin, ou recherche trop longue.")
+
+(defstruct (path-queue (:constructor %make-path-queue))
+  "File de requêtes d'A* sur NAV : une case par demandeur (REQUESTER, -1 :
+libre), avec ses colonnes de départ et de but, son état, son ticket d'arrivée
+et son chemin."
+  (nav nil :type nav-map)
+  (requester (make-array 0 :element-type 'fixnum) :type fixnum-array)
+  (state (make-array 0 :element-type 'fixnum) :type fixnum-array)
+  (ticket (make-array 0 :element-type 'fixnum) :type fixnum-array)
+  (start-x (make-array 0 :element-type 'fixnum) :type fixnum-array)
+  (start-z (make-array 0 :element-type 'fixnum) :type fixnum-array)
+  (goal-x (make-array 0 :element-type 'fixnum) :type fixnum-array)
+  (goal-z (make-array 0 :element-type 'fixnum) :type fixnum-array)
+  (count (make-array 0 :element-type 'fixnum) :type fixnum-array)
+  (paths #() :type simple-vector)
+  (next-ticket 0 :type fixnum)
+  (max-nodes 4096 :type fixnum))
+
+(defun make-path-queue (nav &key (capacity 16) (path-length 512) (max-nodes 4096))
+  "File de CAPACITY demandeurs au plus sur NAV ; chemins de PATH-LENGTH colonnes
+au plus ; une recherche s'arrête après MAX-NODES colonnes visitées."
+  (flet ((fixnums (value) (make-array capacity :element-type 'fixnum :initial-element value)))
+    (%make-path-queue :nav nav
+                      :requester (fixnums -1) :state (fixnums +path-none+) :ticket (fixnums 0)
+                      :start-x (fixnums 0) :start-z (fixnums 0) :goal-x (fixnums 0) :goal-z (fixnums 0)
+                      :count (fixnums 0)
+                      :paths (coerce (loop repeat capacity
+                                           collect (make-array path-length :element-type 'fixnum))
+                                     'simple-vector)
+                      :max-nodes max-nodes)))
+
+(defun path-queue-slot (queue requester)
+  "Case du demandeur REQUESTER, ou -1."
+  (declare (type fixnum requester))
+  (position requester (path-queue-requester queue)))
+
+(defun path-queue-request (queue requester start-x start-z goal-x goal-z)
+  "REQUESTER veut un chemin de (START-X START-Z) à (GOAL-X GOAL-Z) ; sa requête
+précédente est remplacée. Renvoie vrai si elle est déposée, NIL si la file est pleine."
+  (declare (type fixnum requester start-x start-z goal-x goal-z))
+  (let ((slot (or (path-queue-slot queue requester)
+                  (path-queue-slot queue -1))))
+    (when slot
+      (setf (aref (path-queue-requester queue) slot) requester
+            (aref (path-queue-state queue) slot) +path-pending+
+            (aref (path-queue-ticket queue) slot) (incf (path-queue-next-ticket queue))
+            (aref (path-queue-start-x queue) slot) start-x
+            (aref (path-queue-start-z queue) slot) start-z
+            (aref (path-queue-goal-x queue) slot) goal-x
+            (aref (path-queue-goal-z queue) slot) goal-z
+            (aref (path-queue-count queue) slot) 0)
+      t)))
+
+(defun path-queue-release (queue requester)
+  "Oublie la requête de REQUESTER."
+  (let ((slot (path-queue-slot queue requester)))
+    (when slot
+      (setf (aref (path-queue-requester queue) slot) -1
+            (aref (path-queue-state queue) slot) +path-none+))
+    nil))
+
+(defun path-queue-run (queue budget)
+  "Traite les requêtes en attente, la plus ancienne d'abord, tant que les
+colonnes visitées ce tick restent sous BUDGET. Renvoie le nombre de recherches
+faites."
+  (declare (type fixnum budget))
+  (let ((spent 0) (done 0)
+        (state (path-queue-state queue)) (ticket (path-queue-ticket queue)))
+    (declare (type fixnum spent done))
+    (loop while (< spent budget)
+          do (let ((oldest -1))
+               (declare (type fixnum oldest))
+               (dotimes (slot (length state))
+                 (when (and (= (aref state slot) +path-pending+)
+                            (or (< oldest 0) (< (aref ticket slot) (aref ticket oldest))))
+                   (setf oldest slot)))
+               (when (< oldest 0) (return))
+               (multiple-value-bind (count visited)
+                   (nav-find-path (path-queue-nav queue)
+                                  (aref (path-queue-start-x queue) oldest)
+                                  (aref (path-queue-start-z queue) oldest)
+                                  (aref (path-queue-goal-x queue) oldest)
+                                  (aref (path-queue-goal-z queue) oldest)
+                                  (svref (path-queue-paths queue) oldest)
+                                  :max-nodes (path-queue-max-nodes queue))
+                 (incf spent (or visited 0))
+                 (incf done)
+                 (setf (aref state oldest) (if count +path-found+ +path-failed+)
+                       (aref (path-queue-count queue) oldest) (or count 0)))))
+    done))
+
+(defun path-queue-status (queue requester)
+  "État de la requête de REQUESTER : +PATH-NONE+, +PATH-PENDING+, +PATH-FOUND+ ou +PATH-FAILED+."
+  (let ((slot (path-queue-slot queue requester)))
+    (if slot (aref (path-queue-state queue) slot) +path-none+)))
+
+(defun path-queue-path (queue requester)
+  "Chemin trouvé pour REQUESTER : le tableau des colonnes (X + WIDTH·Z, du
+départ exclu au but inclus) et leur nombre ; NIL et 0 sans chemin."
+  (let ((slot (path-queue-slot queue requester)))
+    (if (and slot (= (aref (path-queue-state queue) slot) +path-found+))
+        (values (svref (path-queue-paths queue) slot) (aref (path-queue-count queue) slot))
+        (values nil 0))))
+
+(defun path-queue-goal (queue requester)
+  "Colonne but de la requête de REQUESTER (X et Z), ou NIL."
+  (let ((slot (path-queue-slot queue requester)))
+    (if slot
+        (values (aref (path-queue-goal-x queue) slot) (aref (path-queue-goal-z queue) slot))
+        (values nil nil))))

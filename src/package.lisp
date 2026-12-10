@@ -94,6 +94,9 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:nav-map #:make-nav-map #:nav-map-width #:nav-map-depth #:nav-build #:nav-link-p
    #:flow-field #:make-flow-field #:flow-field-compute #:flow-field-cost #:flow-field-step
    #:flow-field-goal-x #:flow-field-goal-z #:+nav-unreached+ #:nav-find-path
+   #:path-queue #:make-path-queue #:path-queue-request #:path-queue-release #:path-queue-run
+   #:path-queue-status #:path-queue-path #:path-queue-goal
+   #:+path-none+ #:+path-pending+ #:+path-found+ #:+path-failed+
    ;; ECS (ecs.lisp)
    #:+no-entity+ #:world #:make-world #:world-clear #:world-capacity
    #:world-entity-count #:world-high-water

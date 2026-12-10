@@ -301,6 +301,18 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
                                                       ; renvoie leur nombre, ou NIL
 ```
 
+File de requêtes d'A* : chaque demandeur (un entier) dépose sa requête, traitée à son tour, la plus ancienne d'abord, tant que le budget du tick (en colonnes visitées) n'est pas épuisé ; une recherche commencée va à son terme.
+
+```lisp
+(make-path-queue nav :capacity 16 :path-length 512 :max-nodes 4096)
+(path-queue-request queue requester sx sz gx gz)  ; remplace sa requête précédente
+(path-queue-run queue budget)                     ; à chaque tick
+(path-queue-status queue requester)               ; +path-none+ +path-pending+ +path-found+ +path-failed+
+(path-queue-path queue requester)                 ; → tableau des colonnes, nombre
+(path-queue-goal queue requester)                 ; → gx gz de la requête
+(path-queue-release queue requester)
+```
+
 `nav-build` alloue (au chargement) ; les recherches n'allouent rien. Un seul tas par plan : pas deux recherches en même temps sur le même plan.
 
 **ECS** (`ecs.lisp`) :
