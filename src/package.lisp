@@ -90,6 +90,10 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    ;; Hachage spatial (spatial.lisp)
    #:spatial-hash #:make-spatial-hash #:spatial-hash-clear #:spatial-hash-insert
    #:spatial-hash-count #:do-spatial-hash
+   ;; Navigation (nav.lisp)
+   #:nav-map #:make-nav-map #:nav-map-width #:nav-map-depth #:nav-build #:nav-link-p
+   #:flow-field #:make-flow-field #:flow-field-compute #:flow-field-cost #:flow-field-step
+   #:flow-field-goal-x #:flow-field-goal-z #:+nav-unreached+ #:nav-find-path
    ;; ECS (ecs.lisp)
    #:+no-entity+ #:world #:make-world #:world-clear #:world-capacity
    #:world-entity-count #:world-high-water

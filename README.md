@@ -40,6 +40,7 @@ Noyau d'un jeu en Common Lisp (SBCL, raylib) que Claude Code modifie **à chaud*
 - **Monde en grille** (`grid.lisp`) : grille 3D de cellules (type et matériau sur 16 bits), requêtes sans allocation, rayon DDA, maillage par chunks. Voir « Grille, collisions et ECS » plus bas.
 - **Collisions** (`collide.lisp`) : cylindre contre la grille, résolu axe par axe (glissement le long des murs) ; acteur avec gravité, marches, escaliers et saut.
 - **Hachage spatial** (`spatial.lisp`) : voisins d'un point sans tout parcourir, préalloué.
+- **Navigation** (`nav.lisp`) : plan des passages entre colonnes, champs de flux et A*, sans allocation par recherche.
 - **ECS** (`ecs.lisp`) : entités en handles à génération, composants en tableaux typés (SoA), requêtes sans allocation, colonnes refaites au rechargement.
 - **Banc d'essai de rendu** (`bench.lisp`) : 10 000 sprites par `DrawTexturePro` ou par `rlgl`. Voir [docs/mesures.md](docs/mesures.md).
 
@@ -285,6 +286,22 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
 (spatial-hash-insert hash index x z)
 (do-spatial-hash (item hash x z radius) ...)         ; candidats : mesurer la vraie distance
 ```
+
+**Navigation** (`nav.lisp`) : sur un plan de colonnes (X Z), 8 directions, coûts 10 (droit) et 14 (diagonale).
+
+```lisp
+(make-nav-map width depth)
+(nav-build nav (lambda (x z dx dz) ...))   ; le jeu dit quels pas droits passent ;
+                                           ; les diagonales s'en déduisent, sans couper de coin
+(make-flow-field nav)
+(flow-field-compute field nav goal-x goal-z [max-cost])  ; Dijkstra depuis le but
+(flow-field-step field nav x z)            ; → dx dz vers la voisine la plus proche du but
+(flow-field-cost field nav x z)            ; +nav-unreached+ hors d'atteinte
+(nav-find-path nav sx sz gx gz path :max-nodes 4096)  ; A* : colonnes x + width·z dans PATH,
+                                                      ; renvoie leur nombre, ou NIL
+```
+
+`nav-build` alloue (au chargement) ; les recherches n'allouent rien. Un seul tas par plan : pas deux recherches en même temps sur le même plan.
 
 **ECS** (`ecs.lisp`) :
 

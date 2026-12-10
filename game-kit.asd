@@ -27,6 +27,7 @@ sans allocation, scènes, horloge à pas fixe, générateur à graine."
                (:file "grid")
                (:file "collide")
                (:file "spatial")
+               (:file "nav")
                (:file "ecs")))
 
 (asdf:defsystem #:game-kit/tests
@@ -42,10 +43,11 @@ sans allocation, scènes, horloge à pas fixe, générateur à graine."
                (:file "input-tests")
                (:file "math3d-tests")
                (:file "grid-tests")
-               (:file "ecs-tests"))
+               (:file "ecs-tests")
+               (:file "nav-tests"))
   :perform (asdf:test-op (o c)
              (when (member nil (mapcar (lambda (suite)
                                        (uiop:symbol-call :fiveam :run!
                                                          (uiop:find-symbol* suite :game-kit/tests)))
-                                     '(:jobs :reload :rng :fixed-clock :text :input :math3d :grid :ecs)))
+                                     '(:jobs :reload :rng :fixed-clock :text :input :math3d :grid :ecs :nav)))
                (error "Des tests ont échoué."))))
