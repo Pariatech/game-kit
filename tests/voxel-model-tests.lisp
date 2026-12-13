@@ -158,3 +158,102 @@ face entre eux."
         (game-kit:voxel-pose-rest! pose model)
         (setf (game-kit:voxel-part-voxel part 3 3 3) (if (evenp i) 0 20)))
       (is (< (- (sb-ext:get-bytes-consed) before) 131072)))))
+
+;;; Rayon
+
+(test raycast-finds-the-first-voxel
+  (let ((part (game-kit:make-voxel-part "p" 8 8 8)))
+    (setf (game-kit:voxel-part-voxel part 3 2 5) 4
+          (game-kit:voxel-part-voxel part 6 2 5) 4)
+    ;; Depuis -X, le long de la rangée Y = 2.5, Z = 5.5 : (3 2 5), entrée par -X.
+    (is (equal '(t 13f0 3 2 5 -1 0 0)
+               (multiple-value-list
+                (game-kit:voxel-part-raycast part -10f0 2.5f0 5.5f0 1f0 0f0 0f0 100f0))))
+    ;; Depuis le haut : manque la rangée, rien.
+    (is (null (game-kit:voxel-part-raycast part 0.5f0 20f0 0.5f0 0f0 -1f0 0f0 100f0)))
+    ;; Droit vers le bas sur (6 2 5) : entrée par le dessus, normale +Y.
+    (multiple-value-bind (hit distance x y z nx ny nz)
+        (game-kit:voxel-part-raycast part 6.5f0 20f0 5.5f0 0f0 -1f0 0f0 100f0)
+      (is (eq t hit)) (is (near-p 17f0 distance))
+      (is (equal '(6 2 5 0 1 0) (list x y z nx ny nz))))
+    ;; Trop court.
+    (is (null (game-kit:voxel-part-raycast part -10f0 2.5f0 5.5f0 1f0 0f0 0f0 12f0)))
+    ;; En diagonale, de l'intérieur de la boîte.
+    (multiple-value-bind (dx dy dz) (game-kit:vec3-normalize 1f0 0f0 1f0)
+      (multiple-value-bind (hit distance x y z) (game-kit:voxel-part-raycast part 0.5f0 2.5f0 2.5f0 dx dy dz 100f0)
+        (declare (ignore distance))
+        (is (eq t hit))
+        (is (equal '(3 2 5) (list x y z)))))))
+
+(test raycast-does-not-allocate
+  (let ((part (game-kit:make-voxel-part "p" 64 64 64)) (sum 0))
+    (setf (game-kit:voxel-part-voxel part 60 60 60) 1)
+    (multiple-value-bind (dx dy dz) (game-kit:vec3-normalize 1f0 1f0 1f0)
+      (game-kit:voxel-part-raycast part -1f0 -1f0 -1f0 dx dy dz 500f0)
+      (let ((before (sb-ext:get-bytes-consed)))
+        (dotimes (i 20000)
+          (multiple-value-bind (hit distance x) (game-kit:voxel-part-raycast part -1f0 -1f0 -1f0 dx dy dz 500f0)
+            (declare (ignore distance))
+            (when hit (incf sum x))))
+        (is (< (- (sb-ext:get-bytes-consed) before) 131072))))
+    (is (= (* 20000 60) sum))))
+
+;;; Format .vxl
+
+(defun sample-model ()
+  (let* ((model (game-kit:make-voxel-model))
+         (body (game-kit:make-voxel-part "corps" 5 3 2 :pivot '(2.5 0 1) :offset '(-2.5 0 -1)))
+         (head (game-kit:make-voxel-part "tête" 2 2 2 :offset '(1.5 3 0))))
+    (setf (aref (game-kit:voxel-model-palette model) 200) #xff123456)
+    (dotimes (x 5) (setf (game-kit:voxel-part-voxel body x 0 0) (if (< x 3) 200 7)))
+    (setf (game-kit:voxel-part-voxel body 4 2 1) 255
+          (game-kit:voxel-part-voxel head 1 1 1) 1)
+    (game-kit:quat-from-axis-angle! (game-kit:voxel-part-rotation head) 0f0 1f0 0f0 0.5f0)
+    (setf (game-kit:voxel-part-visible-p head) nil)
+    (game-kit:voxel-model-add-part model body)
+    (game-kit:voxel-model-add-part model head "corps")
+    model))
+
+(defun model-text (model)
+  (with-output-to-string (s) (game-kit:write-voxel-model model s)))
+
+(defun read-model-text (text)
+  (with-input-from-string (s text) (game-kit:read-voxel-model s)))
+
+(test vxl-round-trip
+  (let* ((model (sample-model))
+         (text (model-text model))
+         (copy (read-model-text text)))
+    (is (search "(0 0 (0 3 200) (3 2 7))" text) "Suites par rangée.")
+    (is (equalp (game-kit:voxel-model-palette model) (game-kit:voxel-model-palette copy)))
+    (is (= 2 (game-kit:voxel-model-part-count copy)))
+    (loop for a across (game-kit:voxel-model-parts model)
+          for b across (game-kit:voxel-model-parts copy)
+          do (is (string= (game-kit:voxel-part-name a) (game-kit:voxel-part-name b)))
+             (is (= (game-kit:voxel-part-parent a) (game-kit:voxel-part-parent b)))
+             (is (equalp (game-kit:voxel-part-voxels a) (game-kit:voxel-part-voxels b)))
+             (is (points-near-p (coerce (game-kit:voxel-part-rotation a) 'list)
+                                (coerce (game-kit:voxel-part-rotation b) 'list)))
+             (is (eq (game-kit:voxel-part-visible-p a) (game-kit:voxel-part-visible-p b)))
+             (is (= (game-kit:voxel-part-pivot-x a) (game-kit:voxel-part-pivot-x b)))
+             (is (= (game-kit:voxel-part-offset-y a) (game-kit:voxel-part-offset-y b))))
+    (is (string= text (model-text copy)) "Relu puis réécrit : le même texte.")))
+
+(test vxl-rejects-bad-files
+  (let ((good (model-text (sample-model))))
+    (flet ((rejected-p (text)
+             (handler-case (progn (read-model-text text) nil)
+               (error () t))))
+      (is (not (rejected-p good)))
+      (is (rejected-p "(:autre 1)"))
+      (is (rejected-p (substitute-string good ":voxelite 1" ":voxelite 9")))
+      (is (rejected-p (substitute-string good "(0 3 200)" "(0 9 200)")) "Suite hors de la pièce.")
+      (is (rejected-p (substitute-string good ":parent \"corps\"" ":parent \"bras\"")))
+      (is (rejected-p (substitute-string good ":size (5 3 2)" ":size (500 3 2)")))
+      (is (rejected-p (substitute-string good "#xFF123456" "#.(error \"x\")")) "Pas d'évaluation.")
+      (is (rejected-p (substitute-string good ":visible nil" ":visible #S(foo)"))))))
+
+(defun substitute-string (text old new)
+  (let ((start (search old text)))
+    (assert start () "~s absent." old)
+    (concatenate 'string (subseq text 0 start) new (subseq text (+ start (length old))))))

@@ -494,3 +494,61 @@ monde). Après USE-FLAT-SHADER ou USE-PS1-SHADER."
                 (replace matrix part-matrix))
             (loop for mesh across (the simple-vector (meshes-vector entry))
                   when mesh do (draw-mesh shader mesh white matrix))))))))
+
+;;; Rayon dans une pièce
+
+(defun voxel-part-raycast (part ox oy oz dx dy dz max-distance)
+  "Premier voxel plein de PART sur le rayon d'origine (OX OY OZ) et de direction
+(DX DY DZ) (de longueur 1), dans le repère de la pièce, à moins de MAX-DISTANCE.
+Renvoie : touché ? distance x y z et la normale nx ny nz de la face d'entrée
+(nulle si l'origine est dans le voxel). Parcours DDA sans allocation."
+  (declare (type single-float ox oy oz dx dy dz max-distance) (optimize speed))
+  (let ((w (voxel-part-width part)) (h (voxel-part-height part)) (d (voxel-part-depth part))
+        (t0 0f0) (t1 max-distance) (axis -1))
+    (declare (type fixnum w h d axis) (type single-float t0 t1))
+    ;; Entrée et sortie de la boîte (méthode des plaques).
+    (macrolet ((slab (a o dir size)
+                 `(if (< (abs ,dir) 1f-12)
+                      (unless (<= 0f0 ,o (float ,size 1f0))
+                        (return-from voxel-part-raycast (values nil 0f0 0 0 0 0 0 0)))
+                      (let* ((ta (/ (- ,o) ,dir))
+                             (tb (/ (- (float ,size 1f0) ,o) ,dir))
+                             (near (min ta tb)) (far (max ta tb)))
+                        (when (> near t0) (setf t0 near axis ,a))
+                        (when (< far t1) (setf t1 far))))))
+      (slab 0 ox dx w) (slab 1 oy dy h) (slab 2 oz dz d))
+    (when (> t0 t1)
+      (return-from voxel-part-raycast (values nil 0f0 0 0 0 0 0 0)))
+    (flet ((cell (o dir size)
+             (declare (type single-float o dir) (type fixnum size))
+             (max 0 (min (1- size) (the fixnum (floor (+ o (* dir t0))))))))
+      (let* ((ix (cell ox dx w)) (iy (cell oy dy h)) (iz (cell oz dz d))
+             (sx (if (> dx 0f0) 1 -1)) (sy (if (> dy 0f0) 1 -1)) (sz (if (> dz 0f0) 1 -1))
+             (inf most-positive-single-float)
+             (nx (if (= axis 0) (- sx) 0)) (ny (if (= axis 1) (- sy) 0)) (nz (if (= axis 2) (- sz) 0))
+             (distance t0))
+        (declare (type fixnum ix iy iz sx sy sz nx ny nz) (type single-float distance))
+        (flet ((next (i o dir step)
+                 (declare (type fixnum i step) (type single-float o dir))
+                 (if (< (abs dir) 1f-12)
+                     inf
+                     (/ (- (float (if (= step 1) (1+ i) i) 1f0) o) dir)))
+               (delta (dir) (declare (type single-float dir))
+                 (if (< (abs dir) 1f-12) inf (abs (/ 1f0 dir)))))
+          (let ((tx (next ix ox dx sx)) (ty (next iy oy dy sy)) (tz (next iz oz dz sz))
+                (ddx (delta dx)) (ddy (delta dy)) (ddz (delta dz)))
+            (declare (type single-float tx ty tz ddx ddy ddz))
+            (loop
+              (unless (zerop (the fixnum (voxel-part-voxel part ix iy iz)))
+                (return (values t distance ix iy iz nx ny nz)))
+              (cond ((and (<= tx ty) (<= tx tz))
+                     (setf distance tx) (incf ix sx) (incf tx ddx)
+                     (setf nx (- sx) ny 0 nz 0))
+                    ((<= ty tz)
+                     (setf distance ty) (incf iy sy) (incf ty ddy)
+                     (setf nx 0 ny (- sy) nz 0))
+                    (t
+                     (setf distance tz) (incf iz sz) (incf tz ddz)
+                     (setf nx 0 ny 0 nz (- sz))))
+              (when (or (> distance t1) (not (voxel-part-in-bounds-p part ix iy iz)))
+                (return (values nil 0f0 0 0 0 0 0 0))))))))))

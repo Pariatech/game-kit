@@ -29,7 +29,8 @@ sans allocation, scènes, horloge à pas fixe, générateur à graine."
                (:file "spatial")
                (:file "nav")
                (:file "ecs")
-               (:file "voxel-model")))
+               (:file "voxel-model")
+               (:file "voxel-file")))
 
 (asdf:defsystem #:game-kit/tests
   :depends-on (#:game-kit #:fiveam)

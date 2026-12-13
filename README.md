@@ -368,6 +368,8 @@ File de requêtes d'A* : chaque demandeur (un entier) dépose sa requête, trait
 - **Chunks de 16³** : au pire (damier) 12 288 faces, sous la limite d'un maillage. `(setf voxel-part-voxel)` marque le chunk du voxel et ceux de ses voisins ; `voxel-renderer-sync` (avec un plafond de chunks par appel, facultatif) ne refait que ceux-là, et suit l'ajout ou le remplacement de pièces.
 - **Occlusion ambiante par sommet**, dans une pièce (pas d'une pièce à l'autre : elles bougent) ; niveaux dans `*voxel-ao-levels*`.
 - `voxel-part-build-chunk` remplit un constructeur sans GPU (testé), sans allocation ; `voxel-model-bounds` donne la boîte du modèle selon une pose.
+- **Rayon :** `voxel-part-raycast part ox oy oz dx dy dz max` (repère de la pièce ; DDA sans allocation) → touché ? distance x y z nx ny nz (face d'entrée). Pour viser un modèle, ramener le rayon dans la pièce avec `mat4-rigid-inverse!` de sa matrice de pose.
+- **Fichiers `.vxl`** (`voxel-file.lisp`) : `(read-voxel-model "models/robot.vxl")`, `(write-voxel-model model path-ou-flux)`. S-expressions lisibles (palette, pièces nommées, voxels en suites par rangée), comparables dans git. Lecture sûre : pas d'évaluation (`#.`), ni `#S`, `#P`, `#+` ; symboles dans un package jetable ; tout est validé (tailles, index, parents) avant de construire le modèle.
 
 ## Règles du jeu hôte
 
@@ -399,7 +401,7 @@ Les suites couvrent :
 - le texte sans allocation ;
 - la souris simulée ;
 - les maths 3D, les quaternions, la caméra en orbite et le constructeur de maillage (sans allocation) ;
-- les modèles en voxels : faces cachées, occlusion ambiante, chunks, pose (sans allocation).
+- les modèles en voxels : faces cachées, occlusion ambiante, chunks, pose, rayon (sans allocation), format `.vxl` (aller-retour, fichiers refusés).
 
 Tout tourne sans fenêtre.
 

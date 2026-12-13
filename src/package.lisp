@@ -128,4 +128,6 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:voxel-pose #:make-voxel-pose #:voxel-pose-ensure #:voxel-pose-matrix #:voxel-pose-rest!
    #:voxel-model-bounds
    #:voxel-renderer #:make-voxel-renderer #:unload-voxel-renderer #:voxel-renderer-sync
-   #:draw-voxel-model))
+   #:draw-voxel-model #:voxel-part-raycast
+   ;; Format .vxl (voxel-file.lisp)
+   #:+voxel-file-version+ #:write-voxel-model #:read-voxel-model #:parse-voxel-model))
