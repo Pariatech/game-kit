@@ -60,7 +60,7 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:load-texture-rgba #:unload-texture-id
    #:render-target #:ensure-render-target #:release-render-target #:render-target-size
    #:target-width #:target-height #:*render-height* #:window-pixel-size
-   #:begin-3d #:end-3d #:blit-render-target #:draw-screen-sprite
+   #:begin-3d #:end-3d #:set-depth-test #:blit-render-target #:draw-screen-sprite
    #:camera3d #:camera-x #:camera-y #:camera-z #:camera-yaw #:camera-pitch
    #:camera-fov #:camera-near #:camera-far #:camera-update #:camera-right
    #:camera-view #:camera-projection #:camera-view-projection
@@ -128,6 +128,6 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:voxel-pose #:make-voxel-pose #:voxel-pose-ensure #:voxel-pose-matrix #:voxel-pose-rest!
    #:voxel-model-bounds
    #:voxel-renderer #:make-voxel-renderer #:unload-voxel-renderer #:voxel-renderer-sync
-   #:draw-voxel-model #:voxel-part-raycast
+   #:draw-voxel-model #:draw-voxel-part #:voxel-part-raycast
    ;; Format .vxl (voxel-file.lisp)
    #:+voxel-file-version+ #:write-voxel-model #:read-voxel-model #:parse-voxel-model))

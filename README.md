@@ -232,6 +232,7 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
   (sprite-batch-add batch x y z width height u0 v0 u1 v1 r g b) ; autant que voulu
   (sprite-batch-draw batch shader (atlas-texture sprites))
   (draw-screen-sprite target texture x y w h u0 v0 u1 v1 r g b px py angle)) ; arme en vue subjective, en pixels de la cible, tournée autour de (px py)
+(set-depth-test nil)  ; entre begin-3d et end-3d : la suite par-dessus tout (gizmos) ; t pour revenir
 (end-3d)
 (blit-render-target target 0 0 *window-width* *window-height*) ; puis l'interface 2D
 ```
@@ -361,6 +362,7 @@ File de requêtes d'A* : chaque demandeur (un entier) dépose sa requête, trait
 (voxel-renderer-sync renderer model)                    ; remaille les chunks sales (GPU)
 (voxel-pose-rest! pose model)                           ; matrices des pièces
 (draw-voxel-model shader renderer pose root-matrix)     ; après use-flat-shader ou use-ps1-shader
+(draw-voxel-part shader renderer pose index root-matrix) ; une seule pièce, même cachée (isoler)
 ```
 
 - **Pièce :** boîte de 1 à 256 voxels par axe, un octet par voxel (index de palette ; 0 vide). Voxel (X Y Z) dans le cube (X Y Z)–(X+1 Y+1 Z+1) de la pièce. Placée dans son parent par sa rotation de repos autour de son pivot, puis son `offset`.

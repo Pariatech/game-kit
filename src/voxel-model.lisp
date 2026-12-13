@@ -495,6 +495,19 @@ monde). Après USE-FLAT-SHADER ou USE-PS1-SHADER."
             (loop for mesh across (the simple-vector (meshes-vector entry))
                   when mesh do (draw-mesh shader mesh white matrix))))))))
 
+(defun draw-voxel-part (shader renderer pose index &optional root)
+  "Dessine la seule pièce INDEX du modèle de RENDERER (même si elle est cachée),
+comme DRAW-VOXEL-MODEL : pour isoler une pièce dans un éditeur."
+  (let ((entries (renderer-entries renderer))
+        (matrix (renderer-matrix renderer)))
+    (when (and (< -1 index (length entries)) (< index (length (voxel-pose-matrices pose))))
+      (let ((part-matrix (voxel-pose-matrix pose index)))
+        (if root
+            (mat4-mul! matrix root part-matrix)
+            (replace matrix part-matrix))
+        (loop for mesh across (the simple-vector (meshes-vector (aref entries index)))
+              when mesh do (draw-mesh shader mesh (white-texture) matrix))))))
+
 ;;; Rayon dans une pièce
 
 (defun voxel-part-raycast (part ox oy oz dx dy dz max-distance)

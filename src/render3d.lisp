@@ -480,6 +480,11 @@ active le test de profondeur."
   (%rl-clear-screen-buffers)
   (%rl-enable-depth-test))
 
+(defun set-depth-test (enabled)
+  "Active ou coupe le test de profondeur entre BEGIN-3D et END-3D : coupé, ce
+qui suit se dessine par-dessus tout (gizmos, repères)."
+  (if enabled (%rl-enable-depth-test) (%rl-disable-depth-test)))
+
 (defun end-3d ()
   "Revient au framebuffer de la fenêtre, pour le dessin 2D."
   (%rl-disable-vertex-array)
