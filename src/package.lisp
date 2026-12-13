@@ -48,19 +48,24 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:mat4 #:make-mat4 #:mat4-identity! #:mat4-mul! #:mat4-perspective!
    #:mat4-look-at! #:mat4-translation! #:mat4-rotation-y! #:mat4-transform-point
    #:vec3-dot #:vec3-cross #:vec3-length #:vec3-normalize #:yaw-pitch-forward
+   #:mat4-rotation-x! #:mat4-rotation-z! #:mat4-rigid-inverse! #:mat4-from-quat-pivot!
+   #:quat #:make-quat #:quat-set! #:quat-identity! #:quat-normalize!
+   #:quat-from-axis-angle! #:quat-mul! #:quat-slerp! #:quat-rotate
    ;; Rendu 3D (render3d.lisp)
    #:with-array-pointer
    #:mesh-builder #:make-mesh-builder #:builder-reset #:builder-quad #:builder-face
+   #:builder-quad-colors
    #:builder-vertex-count #:builder-index-count #:builder-quad-capacity
    #:mesh #:load-mesh #:update-mesh #:unload-mesh #:mesh-index-count
    #:load-texture-rgba #:unload-texture-id
    #:render-target #:ensure-render-target #:release-render-target #:render-target-size
-   #:target-width #:target-height #:*render-height*
+   #:target-width #:target-height #:*render-height* #:window-pixel-size
    #:begin-3d #:end-3d #:blit-render-target #:draw-screen-sprite
    #:camera3d #:camera-x #:camera-y #:camera-z #:camera-yaw #:camera-pitch
    #:camera-fov #:camera-near #:camera-far #:camera-update #:camera-right
    #:camera-view #:camera-projection #:camera-view-projection
    #:camera-look #:camera-walk-vector #:camera-sees-box-p #:*max-pitch*
+   #:camera-up #:camera-orbit #:camera-ray
    #:builder-bounds #:mesh-bounds #:draw-mesh-culled
    #:light-set #:make-light-set #:lights-clear #:lights-ambient #:lights-add
    #:lights-move #:lights-set-color #:lights-count #:lights-pick-nearest
@@ -68,6 +73,8 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:atlas #:load-atlas #:load-atlas-file #:read-image-rgba #:unload-atlas #:atlas-uv #:atlas-texture
    #:*dithering* #:*color-levels*
    #:ps1-shader #:use-ps1-shader #:draw-mesh
+   #:shader-program #:flat-shader #:use-flat-shader #:white-texture
+   #:*flat-vertex-shader* #:*flat-fragment-shader*
    #:*ps1-vertex-shader* #:*ps1-fragment-shader*
    #:*fog-start* #:*fog-end* #:*affine-textures* #:*affine-fade-start* #:*affine-fade-end*
    ;; Sprites face caméra (billboard.lisp)

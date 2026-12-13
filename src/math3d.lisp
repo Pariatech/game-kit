@@ -140,3 +140,162 @@
           (+ (* (m@ m 1 0) x) (* (m@ m 1 1) y) (* (m@ m 1 2) z) (m@ m 1 3))
           (+ (* (m@ m 2 0) x) (* (m@ m 2 1) y) (* (m@ m 2 2) z) (m@ m 2 3))
           (+ (* (m@ m 3 0) x) (* (m@ m 3 1) y) (* (m@ m 3 2) z) (m@ m 3 3))))
+
+(declaim (ftype (function (mat4 single-float) mat4) mat4-rotation-x! mat4-rotation-z!))
+
+(defun mat4-rotation-x! (m angle)
+  "Rotation de ANGLE radians autour de X (de +Y vers +Z)."
+  (declare (optimize speed (safety 0)) (type mat4 m) (type single-float angle))
+  (let ((c (cos angle)) (s (sin angle)))
+    (mat4-identity! m)
+    (setf (m@ m 1 1) c (m@ m 1 2) (- s)
+          (m@ m 2 1) s (m@ m 2 2) c))
+  m)
+
+(defun mat4-rotation-z! (m angle)
+  "Rotation de ANGLE radians autour de Z (de +X vers +Y)."
+  (declare (optimize speed (safety 0)) (type mat4 m) (type single-float angle))
+  (let ((c (cos angle)) (s (sin angle)))
+    (mat4-identity! m)
+    (setf (m@ m 0 0) c (m@ m 0 1) (- s)
+          (m@ m 1 0) s (m@ m 1 1) c))
+  m)
+
+;;; Quaternions
+;;;
+;;; Un quaternion est un (SIMPLE-ARRAY SINGLE-FLOAT (4)) : X Y Z (partie
+;;; vectorielle) puis W. Une rotation est un quaternion de longueur 1. Mêmes
+;;; règles que les matrices : résultat écrit dans le premier argument et renvoyé.
+
+(deftype quat () '(simple-array single-float (4)))
+
+(declaim (inline make-quat))
+(defun make-quat ()
+  "Nouveau quaternion identité. À allouer au chargement, pas dans une boucle."
+  (let ((q (make-array 4 :element-type 'single-float :initial-element 0f0)))
+    (setf (aref q 3) 1f0)
+    q))
+
+(declaim (ftype (function (quat) quat) quat-identity! quat-normalize!)
+         (ftype (function (quat single-float single-float single-float single-float) quat)
+                quat-set! quat-from-axis-angle!)
+         (ftype (function (quat quat quat) quat) quat-mul!)
+         (ftype (function (quat quat quat single-float) quat) quat-slerp!)
+         (ftype (function (mat4 quat single-float single-float single-float
+                           single-float single-float single-float)
+                          mat4)
+                mat4-from-quat-pivot!))
+
+(defun quat-set! (q x y z w)
+  (declare (optimize speed (safety 0)) (type quat q) (type single-float x y z w))
+  (setf (aref q 0) x (aref q 1) y (aref q 2) z (aref q 3) w)
+  q)
+
+(defun quat-identity! (q)
+  (quat-set! q 0f0 0f0 0f0 1f0))
+
+(defun quat-normalize! (q)
+  "Q ramené à la longueur 1 ; un quaternion nul devient l'identité."
+  (declare (optimize speed (safety 0)) (type quat q))
+  (let ((length (sqrt (the (single-float 0f0)
+                           (+ (* (aref q 0) (aref q 0)) (* (aref q 1) (aref q 1))
+                              (* (aref q 2) (aref q 2)) (* (aref q 3) (aref q 3)))))))
+    (if (> length 1f-12)
+        (let ((k (/ 1f0 length)))
+          (dotimes (i 4 q) (setf (aref q i) (* k (aref q i)))))
+        (quat-identity! q))))
+
+(defun quat-from-axis-angle! (q ax ay az angle)
+  "Rotation de ANGLE radians autour de l'axe (AX AY AZ), normalisé ici. Sens
+trigonométrique vu depuis la pointe de l'axe, comme MAT4-ROTATION-X!."
+  (declare (optimize speed (safety 0)) (type quat q) (type single-float ax ay az angle))
+  (multiple-value-bind (x y z) (vec3-normalize ax ay az)
+    (let ((s (sin (* 0.5f0 angle))))
+      (quat-set! q (* s x) (* s y) (* s z) (cos (* 0.5f0 angle))))))
+
+(defun quat-mul! (out a b)
+  "OUT = A × B : B s'applique d'abord, puis A. OUT peut être A ou B."
+  (declare (optimize speed (safety 0)) (type quat out a b))
+  (let ((ax (aref a 0)) (ay (aref a 1)) (az (aref a 2)) (aw (aref a 3))
+        (bx (aref b 0)) (by (aref b 1)) (bz (aref b 2)) (bw (aref b 3)))
+    (quat-set! out
+               (+ (* aw bx) (* ax bw) (* ay bz) (- (* az by)))
+               (+ (* aw by) (- (* ax bz)) (* ay bw) (* az bx))
+               (+ (* aw bz) (* ax by) (- (* ay bx)) (* az bw))
+               (- (* aw bw) (* ax bx) (* ay by) (* az bz)))))
+
+(defun quat-slerp! (out a b amount)
+  "OUT = interpolation sphérique de A (AMOUNT 0) à B (AMOUNT 1), par le plus
+court chemin. OUT peut être A ou B."
+  (declare (optimize speed (safety 0)) (type quat out a b) (type single-float amount))
+  (let* ((ax (aref a 0)) (ay (aref a 1)) (az (aref a 2)) (aw (aref a 3))
+         (bx (aref b 0)) (by (aref b 1)) (bz (aref b 2)) (bw (aref b 3))
+         (dot (+ (* ax bx) (* ay by) (* az bz) (* aw bw))))
+    (declare (type single-float dot))
+    ;; Q et -Q sont la même rotation : prendre celui qui est du même côté que A.
+    (when (< dot 0f0)
+      (setf bx (- bx) by (- by) bz (- bz) bw (- bw) dot (- dot)))
+    (multiple-value-bind (ka kb)
+        (if (> dot 0.9995f0)
+            ;; Presque égaux : interpolation linéaire, renormalisée plus bas.
+            (values (- 1f0 amount) amount)
+            (let* ((theta (acos (min 1f0 dot)))
+                   (s (/ 1f0 (sin theta))))
+              (values (* s (sin (* (- 1f0 amount) theta)))
+                      (* s (sin (* amount theta))))))
+      (declare (type single-float ka kb))
+      (quat-set! out (+ (* ka ax) (* kb bx)) (+ (* ka ay) (* kb by))
+                 (+ (* ka az) (* kb bz)) (+ (* ka aw) (* kb bw)))
+      (quat-normalize! out))))
+
+(declaim (inline quat-rotate))
+(defun quat-rotate (q x y z)
+  "Le point (X Y Z) tourné par Q (de longueur 1), en valeurs multiples."
+  (declare (optimize speed (safety 0)) (type quat q) (type single-float x y z))
+  (let ((qx (aref q 0)) (qy (aref q 1)) (qz (aref q 2)) (qw (aref q 3)))
+    ;; v + 2w (q × v) + 2 q × (q × v)
+    (multiple-value-bind (tx ty tz) (vec3-cross qx qy qz x y z)
+      (let ((tx (* 2f0 tx)) (ty (* 2f0 ty)) (tz (* 2f0 tz)))
+        (multiple-value-bind (cx cy cz) (vec3-cross qx qy qz tx ty tz)
+          (values (+ x (* qw tx) cx) (+ y (* qw ty) cy) (+ z (* qw tz) cz)))))))
+
+(defun mat4-from-quat-pivot! (m q px py pz tx ty tz)
+  "M = translation (TX TY TZ) × rotation Q autour du pivot (PX PY PZ) : le
+point P reste en place sous la rotation, puis tout est décalé de T. Avec un
+pivot nul, M = translation × rotation."
+  (declare (optimize speed (safety 0)) (type mat4 m) (type quat q)
+           (type single-float px py pz tx ty tz))
+  (let* ((x (aref q 0)) (y (aref q 1)) (z (aref q 2)) (w (aref q 3))
+         (xx (* x x)) (yy (* y y)) (zz (* z z))
+         (xy (* x y)) (xz (* x z)) (yz (* y z))
+         (wx (* w x)) (wy (* w y)) (wz (* w z)))
+    (setf (m@ m 0 0) (- 1f0 (* 2f0 (+ yy zz)))
+          (m@ m 0 1) (* 2f0 (- xy wz))
+          (m@ m 0 2) (* 2f0 (+ xz wy))
+          (m@ m 1 0) (* 2f0 (+ xy wz))
+          (m@ m 1 1) (- 1f0 (* 2f0 (+ xx zz)))
+          (m@ m 1 2) (* 2f0 (- yz wx))
+          (m@ m 2 0) (* 2f0 (- xz wy))
+          (m@ m 2 1) (* 2f0 (+ yz wx))
+          (m@ m 2 2) (- 1f0 (* 2f0 (+ xx yy)))
+          (m@ m 3 0) 0f0 (m@ m 3 1) 0f0 (m@ m 3 2) 0f0 (m@ m 3 3) 1f0)
+    ;; Colonne de translation : T + P - R P.
+    (setf (m@ m 0 3) (- (+ tx px) (+ (* (m@ m 0 0) px) (* (m@ m 0 1) py) (* (m@ m 0 2) pz)))
+          (m@ m 1 3) (- (+ ty py) (+ (* (m@ m 1 0) px) (* (m@ m 1 1) py) (* (m@ m 1 2) pz)))
+          (m@ m 2 3) (- (+ tz pz) (+ (* (m@ m 2 0) px) (* (m@ m 2 1) py) (* (m@ m 2 2) pz)))))
+  m)
+
+(declaim (ftype (function (mat4 mat4) mat4) mat4-rigid-inverse!))
+(defun mat4-rigid-inverse! (out m)
+  "OUT = inverse de M, une rotation suivie d'une translation (sans échelle) :
+transposée de la rotation et translation ramenée. OUT doit être distinct de M."
+  (declare (optimize speed (safety 0)) (type mat4 out m))
+  (dotimes (r 3)
+    (dotimes (c 3)
+      (setf (aref out (+ (* 4 c) r)) (aref m (+ (* 4 r) c)))))
+  (let ((tx (m@ m 0 3)) (ty (m@ m 1 3)) (tz (m@ m 2 3)))
+    (dotimes (r 3)
+      (setf (aref out (+ 12 r))
+            (- (+ (* (aref out r) tx) (* (aref out (+ 4 r)) ty) (* (aref out (+ 8 r)) tz))))))
+  (setf (m@ out 3 0) 0f0 (m@ out 3 1) 0f0 (m@ out 3 2) 0f0 (m@ out 3 3) 1f0)
+  out)

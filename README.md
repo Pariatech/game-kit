@@ -220,7 +220,8 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
 
 ```lisp
 (camera-look camera (mouse-delta-x) (mouse-delta-y) sensitivity) ; dans update
-(ensure-render-target target w h)          ; (render-target-size) : *render-height* px de haut
+(ensure-render-target target w h)          ; (render-target-size) : *render-height* px de haut ;
+                                           ; (window-pixel-size) : pleine résolution
 (camera-update camera (/ w (float h)))     ; matrices et cône de vue
 (begin-3d target r g b)                    ; vide le lot 2D, framebuffer, profondeur
 (let ((shader (use-ps1-shader target camera lights fog-r fog-g fog-b)))
@@ -235,6 +236,14 @@ Mesures dans [docs/mesures.md](docs/mesures.md) (jalon 0 de rogue-dungeon-crawle
 ```
 
 **Au chargement :** `make-mesh-builder`, `builder-face` / `builder-quad`, puis `load-mesh` (un constructeur réutilisé pour tous les chunks) ; `load-atlas` (octets RGBA) ou `load-atlas-file` (fichier PNG, BMP, TGA… lu par `read-image-rgba`, qui n'a pas besoin de fenêtre) et `atlas-uv` ; `make-light-set` et `lights-add` ; `make-sprite-batch`. Libérer avec `unload-mesh`, `unload-atlas`, `unload-sprite-batch`, `release-render-target`.
+
+**Caméra en orbite :** `camera-orbit camera tx ty tz distance` place la caméra à `distance` de la cible, à l'opposé de son regard ; `camera-look` la fait alors tourner autour. `camera-up` donne le haut de l'écran (avec `camera-right`, pour déplacer la cible), `camera-ray camera aspect sx sy` le rayon par un point de l'image (0 à 1 depuis le coin haut gauche), pour viser à la souris.
+
+**Shader propre :** `(use-flat-shader camera lx ly lz [light ambient])` à la place de `use-ps1-shader` : couleur du sommet × texture × (ambiante + lumière directionnelle venant de `l`), sans tramage. Même `draw-mesh` ; sans texture, passer `(white-texture)`. Sources dans `*flat-vertex-shader*` et `*flat-fragment-shader*`, recompilées au rechargement.
+
+**Couleur par coin :** `builder-quad-colors` prend une couleur RGB par coin (occlusion ambiante des voxels) et coupe le quad par sa diagonale la plus claire. Ses quads ne suivent pas tous le même motif d'indices : pas d'`update-mesh` pour eux.
+
+**Quaternions** (`math3d.lisp`) : `quat` en `(simple-array single-float (4))` (x y z w), `make-quat`, `quat-set!`, `quat-identity!`, `quat-from-axis-angle!`, `quat-mul!` (B puis A), `quat-slerp!`, `quat-normalize!`, `quat-rotate` (point en valeurs multiples) ; `mat4-from-quat-pivot! m q px py pz tx ty tz` (rotation autour d'un pivot, puis translation), `mat4-rigid-inverse!`, `mat4-rotation-x!`, `mat4-rotation-z!`.
 
 **Lumières :** un `light-set` tient jusqu'à 64 lumières ponctuelles (position, rayon, couleur pouvant dépasser 1) et une ambiante (`lights-ambient`). À chaque image, le shader reçoit les 8 plus proches de la caméra (`+max-shader-lights+`), selon la distance moins le rayon. `lights-move` et `lights-set-color` les animent sans allocation. Éclairage par sommet (Gouraud) : découper les faces (`divisions`) pour qu'il soit assez fin. Les sprites n'ont pas de normale : la lumière les éclaire selon la distance seulement ; une couleur de sprite au-dessus de 1 le fait briller (flamme).
 
@@ -365,7 +374,7 @@ Les suites couvrent :
 - l'horloge ;
 - le texte sans allocation ;
 - la souris simulée ;
-- les maths 3D et le constructeur de maillage (sans allocation).
+- les maths 3D, les quaternions, la caméra en orbite et le constructeur de maillage (sans allocation).
 
 Tout tourne sans fenêtre.
 

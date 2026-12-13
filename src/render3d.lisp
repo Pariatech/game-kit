@@ -66,6 +66,7 @@
 (cffi:defcfun ("rlLoadTextureDepth" %rl-load-texture-depth) :uint
   (width :int) (height :int) (render-buffer :bool))
 (cffi:defcfun ("rlUnloadTexture" %rl-unload-texture) :void (id :uint))
+(cffi:defcfun ("rlGetTextureIdDefault" %rl-get-texture-id-default) :uint)
 (cffi:defcfun ("rlTextureParameters" %rl-texture-parameters) :void
   (id :uint) (parameter :int) (value :int))
 
@@ -218,6 +219,63 @@ couleur RGB (0 à 1) multiplie la texture et la lumière."
           (aref indices (+ index 3)) first
           (aref indices (+ index 4)) (+ first 2)
           (aref indices (+ index 5)) (+ first 3))
+    (setf (builder-vertex-count builder) (+ first 4)
+          (builder-index-count builder) (+ index 6)))
+  (values))
+
+(declaim (ftype (function (mesh-builder
+                           single-float single-float single-float
+                           single-float single-float single-float
+                           single-float single-float single-float
+                           single-float single-float single-float
+                           single-float single-float single-float single-float
+                           single-float single-float single-float
+                           single-float single-float single-float
+                           single-float single-float single-float
+                           single-float single-float single-float)
+                          (values))
+                builder-quad-colors))
+(defun builder-quad-colors (builder x0 y0 z0 x1 y1 z1 x2 y2 z2 x3 y3 z3 u0 v0 u1 v1
+                            r0 g0 b0 r1 g1 b1 r2 g2 b2 r3 g3 b3)
+  "Comme BUILDER-QUAD, avec une couleur par coin (occlusion ambiante des voxels).
+Le quad est coupé en deux triangles par la diagonale dont les coins sont les
+plus clairs (somme R+G+B) : l'ombre d'un coin reste dans son triangle au lieu
+de s'étirer en bande. Ces quads ne suivent donc pas tous le même motif
+d'indices : ne pas les passer à UPDATE-MESH."
+  (declare (optimize speed (safety 0)))
+  (let* ((vertices (builder-vertices builder))
+         (indices (builder-indices builder))
+         (first (builder-vertex-count builder))
+         (index (builder-index-count builder))
+         (base (* first +vertex-floats+)))
+    (declare (type vertex-array vertices) (type index-array indices)
+             (type fixnum first index base))
+    (when (> (+ index 6) (length indices))
+      (error "Maillage plein : ~d quads au plus." (floor (length indices) 6)))
+    (multiple-value-bind (nx ny nz)
+        (if (builder-normals-p builder)
+            (multiple-value-call #'vec3-normalize
+              (vec3-cross (- x1 x0) (- y1 y0) (- z1 z0) (- x3 x0) (- y3 y0) (- z3 z0)))
+            (values 0f0 0f0 0f0))
+      (%put-vertex vertices base x0 y0 z0 u0 v1 r0 g0 b0 nx ny nz)
+      (%put-vertex vertices (+ base +vertex-floats+) x1 y1 z1 u1 v1 r1 g1 b1 nx ny nz)
+      (%put-vertex vertices (+ base (* 2 +vertex-floats+)) x2 y2 z2 u1 v0 r2 g2 b2 nx ny nz)
+      (%put-vertex vertices (+ base (* 3 +vertex-floats+)) x3 y3 z3 u0 v0 r3 g3 b3 nx ny nz))
+    (if (< (+ r0 g0 b0 r2 g2 b2) (+ r1 g1 b1 r3 g3 b3))
+        ;; Diagonale 1-3.
+        (setf (aref indices index) first
+              (aref indices (+ index 1)) (+ first 1)
+              (aref indices (+ index 2)) (+ first 3)
+              (aref indices (+ index 3)) (+ first 1)
+              (aref indices (+ index 4)) (+ first 2)
+              (aref indices (+ index 5)) (+ first 3))
+        ;; Diagonale 0-2, comme BUILDER-QUAD.
+        (setf (aref indices index) first
+              (aref indices (+ index 1)) (+ first 1)
+              (aref indices (+ index 2)) (+ first 2)
+              (aref indices (+ index 3)) first
+              (aref indices (+ index 4)) (+ first 2)
+              (aref indices (+ index 5)) (+ first 3)))
     (setf (builder-vertex-count builder) (+ first 4)
           (builder-index-count builder) (+ index 6)))
   (values))
@@ -406,6 +464,11 @@ change (rare : changement de taille de fenêtre). Renvoie TARGET."
   (let ((height *render-height*))
     (values (max 1 (round (* height *window-width*) (max 1 *window-height*))) height)))
 
+(defun window-pixel-size ()
+  "Largeur et hauteur de la fenêtre en pixels (le double des points sur un écran
+Retina) : la taille d'une cible en pleine résolution."
+  (values (max 1 (%get-render-width)) (max 1 (%get-render-height))))
+
 (defun begin-3d (target r g b)
   "Vide le lot 2D de rlgl, dessine désormais dans TARGET, l'efface en (R G B) et
 active le test de profondeur."
@@ -577,6 +640,42 @@ près d'un coin du cône peut passer sans être visible)."
   "Vecteur droite horizontal de la caméra (X Z), de longueur 1."
   (let ((yaw (camera-yaw camera)))
     (values (cos yaw) (sin yaw))))
+
+(defun camera-up (camera)
+  "Vecteur haut de l'écran (X Y Z), de longueur 1 : perpendiculaire au regard
+et à CAMERA-RIGHT."
+  (let ((yaw (camera-yaw camera)) (pitch (camera-pitch camera)))
+    (values (- (* (sin pitch) (sin yaw))) (cos pitch) (* (sin pitch) (cos yaw)))))
+
+(defun camera-orbit (camera target-x target-y target-z distance)
+  "Place CAMERA à DISTANCE de la cible (TARGET-X TARGET-Y TARGET-Z), du côté
+opposé à son regard (lacet et tangage actuels) : CAMERA-LOOK fait alors
+tourner la caméra autour de la cible. Le vol libre reprend de là sans saut."
+  (declare (type single-float target-x target-y target-z distance))
+  (multiple-value-bind (fx fy fz) (yaw-pitch-forward (camera-yaw camera) (camera-pitch camera))
+    (setf (camera-x camera) (- target-x (* distance fx))
+          (camera-y camera) (- target-y (* distance fy))
+          (camera-z camera) (- target-z (* distance fz))))
+  camera)
+
+(defun camera-ray (camera aspect screen-x screen-y)
+  "Rayon de la caméra par le point (SCREEN-X SCREEN-Y) de l'image, de 0 à 1
+depuis le coin haut gauche, pour le rapport largeur/hauteur ASPECT : origine
+X Y Z (l'œil) et direction DX DY DZ de longueur 1. Pour viser à la souris."
+  (declare (type single-float aspect screen-x screen-y))
+  (let* ((yaw (camera-yaw camera)) (pitch (camera-pitch camera))
+         (half-height (tan (* 0.5f0 (camera-fov camera))))
+         (half-width (* aspect half-height))
+         (sx (* half-width (- (* 2f0 screen-x) 1f0)))
+         (sy (* half-height (- 1f0 (* 2f0 screen-y)))))
+    (multiple-value-bind (fx fy fz) (yaw-pitch-forward yaw pitch)
+      (multiple-value-bind (ux uy uz) (camera-up camera)
+        (let ((rx (cos yaw)) (rz (sin yaw)))
+          (multiple-value-bind (dx dy dz)
+              (vec3-normalize (+ fx (* sx rx) (* sy ux))
+                              (+ fy (* sy uy))
+                              (+ fz (* sx rz) (* sy uz)))
+            (values (camera-x camera) (camera-y camera) (camera-z camera) dx dy dz)))))))
 
 ;;; Lumières
 ;;;
@@ -838,12 +937,17 @@ void main() {
 }
 ")
 
-(defclass ps1-shader ()
+(defclass shader-program ()
   ((id :initarg :id :reader shader-id)
    (vertex-source :initarg :vertex-source :reader shader-vertex-source)
    (fragment-source :initarg :fragment-source :reader shader-fragment-source)
    (locations :initarg :locations :reader shader-locations
-              :documentation "Emplacements des uniformes, dans l'ordre de *PS1-UNIFORMS*."))
+              :documentation "Emplacements des uniformes, dans l'ordre de la liste
+du shader (*PS1-UNIFORMS*, *FLAT-UNIFORMS*). Les deux premiers sont toujours
+u_view_projection et u_model, que DRAW-MESH utilise."))
+  (:documentation "Un programme compilé et ses emplacements d'uniformes."))
+
+(defclass ps1-shader (shader-program) ()
   (:documentation "Le shader PS1 compilé et ses emplacements d'uniformes."))
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
@@ -966,7 +1070,7 @@ DRAW-MESH."
 
 (defun draw-mesh (shader mesh texture &optional model)
   "Dessine MESH avec la texture d'id TEXTURE, placé par la matrice MODEL (NIL :
-déjà dans le monde). Après USE-PS1-SHADER."
+déjà dans le monde). Après USE-PS1-SHADER ou USE-FLAT-SHADER."
   (let ((count (mesh-index-count mesh)))
     (when (plusp count)
       (set-uniform-vec4s (uniform shader "u_model") (or model *identity-matrix*) 4)
@@ -984,3 +1088,106 @@ cône de vue de CAMERA. Renvoie vrai s'il a été dessiné."
                                  (aref box 3) (aref box 4) (aref box 5)))
       (draw-mesh shader mesh texture)
       t)))
+
+;;; Shader « propre »
+;;;
+;;; Couleurs pleines, sans tramage ni sommets arrondis : couleur du sommet ×
+;;; texture × (ambiante + une lumière directionnelle, selon la normale). Pour un
+;;; éditeur ou un jeu qui ne veut pas le rendu PS1. Il prend les maillages du
+;;; même constructeur ; DRAW-MESH et DRAW-MESH-CULLED servent aux deux shaders.
+;;; Sans texture, passer (WHITE-TEXTURE).
+
+(defparameter *flat-vertex-shader* "#version 330
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec3 a_color;
+layout(location = 3) in vec3 a_normal;
+uniform vec4 u_view_projection[4];
+uniform vec4 u_model[4];
+uniform vec3 u_light_dir;
+uniform vec3 u_light_color;
+uniform vec3 u_ambient;
+out vec2 v_uv;
+out vec3 v_color;
+void main() {
+  mat4 model = mat4(u_model[0], u_model[1], u_model[2], u_model[3]);
+  mat4 view_projection = mat4(u_view_projection[0], u_view_projection[1],
+                              u_view_projection[2], u_view_projection[3]);
+  gl_Position = view_projection * (model * vec4(a_position, 1.0));
+  vec3 normal = mat3(model) * a_normal;
+  float lambert = dot(normal, normal) > 0.25 ? max(dot(normalize(normal), u_light_dir), 0.0) : 1.0;
+  v_color = a_color * (u_ambient + u_light_color * lambert);
+  v_uv = a_uv;
+}
+")
+
+(defparameter *flat-fragment-shader* "#version 330
+in vec2 v_uv;
+in vec3 v_color;
+uniform sampler2D u_texture;
+out vec4 frag_color;
+void main() {
+  vec4 texel = texture(u_texture, v_uv);
+  if (texel.a < 0.5) discard;
+  frag_color = vec4(min(texel.rgb * v_color, vec3(1.0)), 1.0);
+}
+")
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *flat-uniforms*
+    '("u_view_projection" "u_model" "u_light_dir" "u_light_color" "u_ambient" "u_texture")
+    "Uniformes du shader propre, dans l'ordre de SHADER-LOCATIONS. Les deux
+premiers à la même place que dans *PS1-UNIFORMS*, pour DRAW-MESH.")
+  (assert (equal (subseq *flat-uniforms* 0 2) (subseq *ps1-uniforms* 0 2))))
+
+(defmacro flat-uniform (shader name)
+  "Emplacement de l'uniforme NAME (chaîne littérale de *FLAT-UNIFORMS*)."
+  (let ((index (or (position name *flat-uniforms* :test #'string=)
+                   (error "Uniforme inconnu : ~a." name))))
+    `(aref (the (simple-array fixnum (*)) (shader-locations ,shader)) ,index)))
+
+(defclass flat-shader (shader-program) ()
+  (:documentation "Le shader propre compilé et ses emplacements d'uniformes."))
+
+(defvar *flat-shader* nil "Shader propre compilé, ou NIL.")
+
+(defun flat-shader ()
+  "Le shader propre, compilé au premier appel et recompilé quand ses sources
+changent (rechargement de ce fichier)."
+  (let ((shader *flat-shader*))
+    (if (and shader
+             (eq (shader-vertex-source shader) *flat-vertex-shader*)
+             (eq (shader-fragment-source shader) *flat-fragment-shader*)
+             (= (length (shader-locations shader)) (length *flat-uniforms*)))
+        shader
+        (let ((id (compile-shader-program *flat-vertex-shader* *flat-fragment-shader*)))
+          (when shader (%rl-unload-shader-program (shader-id shader)))
+          (setf *flat-shader*
+                (make-instance 'flat-shader
+                               :id id
+                               :vertex-source *flat-vertex-shader*
+                               :fragment-source *flat-fragment-shader*
+                               :locations (map '(simple-array fixnum (*))
+                                               (lambda (name) (%rl-get-location-uniform id name))
+                                               *flat-uniforms*)))))))
+
+(defun white-texture ()
+  "Id de la texture blanche de 1 × 1 de raylib : pour dessiner sans texture."
+  (%rl-get-texture-id-default))
+
+(defun use-flat-shader (camera light-x light-y light-z &optional (light 0.75f0) (ambient 0.35f0))
+  "Active le shader propre pour CAMERA (après CAMERA-UPDATE). La lumière vient
+de la direction (LIGHT-X LIGHT-Y LIGHT-Z) (vers la lumière, normalisée ici),
+d'intensité LIGHT, plus une ambiante AMBIENT (gris, de 0 à 1). Renvoie le
+shader, à passer à DRAW-MESH."
+  (declare (type single-float light-x light-y light-z light ambient))
+  (let ((shader (flat-shader)))
+    (%rl-enable-shader (shader-id shader))
+    (set-uniform-vec4s (flat-uniform shader "u_view_projection") (camera-view-projection camera) 4)
+    (multiple-value-bind (x y z) (vec3-normalize light-x light-y light-z)
+      (set-uniform-floats (flat-uniform shader "u_light_dir") +rl-uniform-vec3+ x y z))
+    (set-uniform-floats (flat-uniform shader "u_light_color") +rl-uniform-vec3+ light light light)
+    (set-uniform-floats (flat-uniform shader "u_ambient") +rl-uniform-vec3+ ambient ambient ambient)
+    (set-uniform-int (flat-uniform shader "u_texture") 0)
+    (%rl-active-texture-slot 0)
+    shader))
