@@ -1,0 +1,496 @@
+(in-package #:game-kit)
+
+;;; Modèles en voxels : palette de 256 couleurs, pièces en arbre, maillage par
+;;; chunks avec occlusion ambiante, pose des pièces, dessin.
+;;;
+;;; Un modèle (VOXEL-MODEL) a une palette de 256 couleurs ARGB (#xAARRGGBB ;
+;;; l'index 0 est le vide, sa couleur ne sert pas) et des pièces (VOXEL-PART).
+;;; Une pièce est une boîte de W × H × D voxels (256 au plus par axe), un octet
+;;; par voxel : l'index de sa couleur. Le voxel (X Y Z) occupe le cube
+;;; (X Y Z)–(X+1 Y+1 Z+1) du repère de la pièce, à l'indice X + W·(Z + D·Y) :
+;;; une tranche horizontale est contiguë.
+;;;
+;;; Placement d'une pièce dans son parent (ou dans le modèle) : rotation de
+;;; repos ROTATION autour du pivot (PIVOT-X PIVOT-Y PIVOT-Z, en voxels de la
+;;; pièce), puis translation OFFSET. Un parent vient toujours avant ses enfants.
+;;;
+;;; Données sans GPU (testées sans fenêtre). Le GPU est dans VOXEL-RENDERER :
+;;; un maillage par chunk de 16³ non vide, refait quand le chunk est marqué sale.
+;;; Modifier un voxel marque son chunk et ceux de ses voisins (faces cachées et
+;;; occlusion ambiante changent de l'autre côté de la frontière).
+
+(deftype voxel-array () '(simple-array (unsigned-byte 8) (*)))
+(deftype voxel-palette () '(simple-array (unsigned-byte 32) (256)))
+
+(defconstant +voxel-chunk+ 16 "Côté d'un chunk, en voxels.")
+(defconstant +voxel-max-size+ 256 "Taille maximale d'une pièce, par axe.")
+(defconstant +voxel-chunk-max-quads+ (* 6 (floor (expt +voxel-chunk+ 3) 2))
+  "Faces d'un chunk au pire (damier) : 12 288, sous la limite de 16 384 quads
+d'un maillage.")
+
+;;; Palette
+
+(declaim (inline palette-rgb))
+(defun palette-rgb (argb)
+  "Composantes R G B (0 à 1) d'une couleur #xAARRGGBB."
+  (declare (type (unsigned-byte 32) argb))
+  (values (* (/ 1f0 255f0) (ldb (byte 8 16) argb))
+          (* (/ 1f0 255f0) (ldb (byte 8 8) argb))
+          (* (/ 1f0 255f0) (ldb (byte 8 0) argb))))
+
+(defun argb (r g b &optional (a 255))
+  "Couleur #xAARRGGBB depuis des composantes de 0 à 255."
+  (logior (ash a 24) (ash r 16) (ash g 8) b))
+
+(defun hsv-argb (hue saturation value)
+  "Couleur ARGB depuis une teinte (0 à 1), une saturation et une valeur (0 à 1)."
+  (let* ((h (* 6 (mod hue 1)))
+         (i (floor h))
+         (f (- h i))
+         (p (* value (- 1 saturation)))
+         (q (* value (- 1 (* saturation f))))
+         (u (* value (- 1 (* saturation (- 1 f))))))
+    (multiple-value-bind (r g b)
+        (case i
+          (0 (values value u p)) (1 (values q value p)) (2 (values p value u))
+          (3 (values p q value)) (4 (values u p value)) (t (values value p q)))
+      (argb (round (* 255 r)) (round (* 255 g)) (round (* 255 b))))))
+
+(defun default-voxel-palette ()
+  "Palette par défaut : 1 à 15 gris du noir au blanc, puis 15 teintes de 16
+nuances chacune (16 à 255), des plus sombres aux plus claires."
+  (let ((palette (make-array 256 :element-type '(unsigned-byte 32) :initial-element 0)))
+    (loop for i from 1 to 15
+          for v = (round (* 255 (/ (1- i) 14)))
+          do (setf (aref palette i) (argb v v v)))
+    (dotimes (hue 15)
+      (dotimes (shade 16)
+        (let ((k (/ shade 15)))
+          (setf (aref palette (+ 16 (* 16 hue) shade))
+                ;; Sombre et saturé vers clair et pastel.
+                (hsv-argb (/ hue 15) (- 0.72 (* 0.5 (max 0 (- k 0.45))))
+                          (+ 0.16 (* 0.8 (min 1 (* 1.4 k)))))))))
+    palette))
+
+;;; Pièces
+
+(defclass voxel-part ()
+  ((name :initarg :name :accessor voxel-part-name :type string)
+   (parent :initarg :parent :initform -1 :accessor voxel-part-parent :type fixnum
+           :documentation "Index du parent dans le modèle, -1 pour une racine.")
+   (width :initarg :width :reader voxel-part-width :type fixnum)
+   (height :initarg :height :reader voxel-part-height :type fixnum)
+   (depth :initarg :depth :reader voxel-part-depth :type fixnum)
+   (voxels :initarg :voxels :reader voxel-part-voxels :type voxel-array)
+   (pivot-x :initform 0f0 :accessor voxel-part-pivot-x :type single-float)
+   (pivot-y :initform 0f0 :accessor voxel-part-pivot-y :type single-float)
+   (pivot-z :initform 0f0 :accessor voxel-part-pivot-z :type single-float)
+   (offset-x :initform 0f0 :accessor voxel-part-offset-x :type single-float)
+   (offset-y :initform 0f0 :accessor voxel-part-offset-y :type single-float)
+   (offset-z :initform 0f0 :accessor voxel-part-offset-z :type single-float)
+   (rotation :initform (make-quat) :reader voxel-part-rotation :type quat
+             :documentation "Rotation de repos autour du pivot.")
+   (visible :initform t :accessor voxel-part-visible-p)
+   (dirty :initarg :dirty :reader voxel-part-dirty :type simple-bit-vector
+          :documentation "Un bit par chunk à remailler."))
+  (:documentation "Une boîte de voxels du modèle, placée dans son parent."))
+
+(defmethod print-object ((part voxel-part) stream)
+  (print-unreadable-object (part stream :type t)
+    (format stream "~s ~dx~dx~d" (voxel-part-name part) (voxel-part-width part)
+            (voxel-part-height part) (voxel-part-depth part))))
+
+(declaim (inline chunk-span))
+(defun chunk-span (size)
+  (declare (type fixnum size))
+  (ceiling size +voxel-chunk+))
+
+(defun voxel-part-chunk-counts (part)
+  "Nombre de chunks de PART selon X, Y et Z."
+  (values (chunk-span (voxel-part-width part)) (chunk-span (voxel-part-height part))
+          (chunk-span (voxel-part-depth part))))
+
+(defun make-voxel-part (name width height depth &key (parent -1)
+                                                     (pivot '(0 0 0)) (offset '(0 0 0)))
+  "Pièce vide de WIDTH × HEIGHT × DEPTH voxels (1 à 256). PIVOT et OFFSET :
+listes de trois nombres."
+  (dolist (size (list width height depth))
+    (assert (<= 1 size +voxel-max-size+) () "Taille de pièce hors de 1 à ~d : ~a."
+            +voxel-max-size+ size))
+  (let ((part (make-instance 'voxel-part
+                             :name name :parent parent
+                             :width width :height height :depth depth
+                             :voxels (make-array (* width height depth)
+                                                 :element-type '(unsigned-byte 8)
+                                                 :initial-element 0)
+                             :dirty (make-array (* (chunk-span width) (chunk-span height)
+                                                   (chunk-span depth))
+                                                :element-type 'bit :initial-element 1))))
+    (destructuring-bind (px py pz) pivot
+      (setf (voxel-part-pivot-x part) (float px 1f0)
+            (voxel-part-pivot-y part) (float py 1f0)
+            (voxel-part-pivot-z part) (float pz 1f0)))
+    (destructuring-bind (ox oy oz) offset
+      (setf (voxel-part-offset-x part) (float ox 1f0)
+            (voxel-part-offset-y part) (float oy 1f0)
+            (voxel-part-offset-z part) (float oz 1f0)))
+    part))
+
+(declaim (inline voxel-part-in-bounds-p voxel-part-voxel))
+(defun voxel-part-in-bounds-p (part x y z)
+  (declare (type fixnum x y z))
+  (and (< -1 x (the fixnum (voxel-part-width part)))
+       (< -1 y (the fixnum (voxel-part-height part)))
+       (< -1 z (the fixnum (voxel-part-depth part)))))
+
+(defun voxel-part-voxel (part x y z)
+  "Index de couleur du voxel (X Y Z) ; 0 (vide) hors de la pièce."
+  (declare (type fixnum x y z))
+  (if (voxel-part-in-bounds-p part x y z)
+      (aref (the voxel-array (voxel-part-voxels part))
+            (+ x (the fixnum (* (the fixnum (voxel-part-width part))
+                                (+ z (the fixnum (* (the fixnum (voxel-part-depth part)) y)))))))
+      0))
+
+(defun voxel-part-mark-dirty (part x y z)
+  "Marque le chunk du voxel (X Y Z) et ceux de ses 26 voisins dans la pièce."
+  (declare (type fixnum x y z) (optimize speed))
+  (multiple-value-bind (cw ch) (voxel-part-chunk-counts part)
+    (declare (type fixnum cw ch))
+    (let ((dirty (voxel-part-dirty part))
+          (w (voxel-part-width part)) (h (voxel-part-height part)) (d (voxel-part-depth part)))
+      (declare (type simple-bit-vector dirty) (type fixnum w h d))
+      (loop for nx fixnum from (max 0 (1- x)) to (min (1- w) (1+ x))
+            do (loop for ny fixnum from (max 0 (1- y)) to (min (1- h) (1+ y))
+                     do (loop for nz fixnum from (max 0 (1- z)) to (min (1- d) (1+ z))
+                              do (setf (sbit dirty (+ (floor nx +voxel-chunk+)
+                                                      (* cw (+ (floor ny +voxel-chunk+)
+                                                               (* ch (floor nz +voxel-chunk+))))))
+                                       1))))))
+  (values))
+
+(defun (setf voxel-part-voxel) (index part x y z)
+  "Donne la couleur INDEX (0 : vide) au voxel (X Y Z) et marque les chunks
+touchés. Erreur hors de la pièce."
+  (declare (type (unsigned-byte 8) index) (type fixnum x y z))
+  (unless (voxel-part-in-bounds-p part x y z)
+    (error "Voxel (~d ~d ~d) hors de la pièce ~a." x y z part))
+  (let ((voxels (voxel-part-voxels part))
+        (i (+ x (* (voxel-part-width part) (+ z (* (voxel-part-depth part) y))))))
+    (declare (type voxel-array voxels))
+    (unless (= index (aref voxels i))
+      (setf (aref voxels i) index)
+      (voxel-part-mark-dirty part x y z)))
+  index)
+
+(defun voxel-part-mark-all-dirty (part)
+  (fill (voxel-part-dirty part) 1)
+  part)
+
+(defun voxel-part-count (part)
+  "Nombre de voxels pleins de PART."
+  (count-if-not #'zerop (voxel-part-voxels part)))
+
+;;; Modèle
+
+(defclass voxel-model ()
+  ((palette :initform (default-voxel-palette) :accessor voxel-model-palette :type voxel-palette)
+   (parts :initform (make-array 4 :adjustable t :fill-pointer 0) :reader voxel-model-parts))
+  (:documentation "Une palette et des pièces, les parents avant leurs enfants."))
+
+(defun make-voxel-model ()
+  (make-instance 'voxel-model))
+
+(defun voxel-model-part-count (model)
+  (length (voxel-model-parts model)))
+
+(defun voxel-model-part (model designator)
+  "La pièce d'index ou de nom DESIGNATOR, ou NIL."
+  (let ((parts (voxel-model-parts model)))
+    (etypecase designator
+      (integer (when (< -1 designator (length parts)) (aref parts designator)))
+      (string (find designator parts :key #'voxel-part-name :test #'string=)))))
+
+(defun voxel-model-part-index (model part)
+  (position part (voxel-model-parts model)))
+
+(defun voxel-model-add-part (model part &optional parent)
+  "Ajoute PART au modèle, enfant de PARENT (pièce, index ou nom ; NIL : racine).
+Renvoie son index."
+  (let ((parent-index (etypecase parent
+                        (null -1)
+                        (integer parent)
+                        (string (or (position parent (voxel-model-parts model)
+                                              :key #'voxel-part-name :test #'string=)
+                                    (error "Pas de pièce ~s." parent)))
+                        (voxel-part (or (voxel-model-part-index model parent)
+                                        (error "~a n'est pas dans le modèle." parent))))))
+    (assert (< -2 parent-index (voxel-model-part-count model)) ()
+            "Le parent doit être dans le modèle, avant la pièce.")
+    (setf (voxel-part-parent part) parent-index)
+    (vector-push-extend part (voxel-model-parts model))))
+
+(defun voxel-model-mark-all-dirty (model)
+  "À appeler après un changement de palette : tout est remaillé."
+  (map nil #'voxel-part-mark-all-dirty (voxel-model-parts model))
+  model)
+
+;;; Maillage d'un chunk
+;;;
+;;; Une face est émise quand le voisin de l'autre côté est vide (ou hors de la
+;;; pièce). Occlusion ambiante par sommet (méthode de 0fps) : dans la couche
+;;; devant la face, les deux voisins de côté du sommet et celui du coin ; deux
+;;; côtés pleins donnent le niveau 0, sinon 3 moins le nombre de pleins.
+
+(defparameter *voxel-ao-levels*
+  (make-array 4 :element-type 'single-float :initial-contents '(0.5f0 0.68f0 0.84f0 1f0))
+  "Lumière d'un sommet selon son niveau d'occlusion (0 : coin fermé, 3 : libre).
+Changer puis remailler (VOXEL-MODEL-MARK-ALL-DIRTY).")
+
+(declaim (type (simple-array (signed-byte 8) (18)) +voxel-face-normals+)
+         (type (simple-array (unsigned-byte 8) (72)) +voxel-face-corners+))
+
+(sb-ext:defglobal +voxel-face-normals+
+    (make-array 18 :element-type '(signed-byte 8)
+                   :initial-contents '(1 0 0  -1 0 0  0 1 0  0 -1 0  0 0 1  0 0 -1))
+  "Normale des faces 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z.")
+
+(sb-ext:defglobal +voxel-face-corners+
+    (make-array 72 :element-type '(unsigned-byte 8)
+                   :initial-contents
+                   '(1 0 1  1 0 0  1 1 0  1 1 1     ; +X
+                     0 0 0  0 0 1  0 1 1  0 1 0     ; -X
+                     0 1 1  1 1 1  1 1 0  0 1 0     ; +Y
+                     0 0 0  1 0 0  1 0 1  0 0 1     ; -Y
+                     0 0 1  1 0 1  1 1 1  0 1 1     ; +Z
+                     1 0 0  0 0 0  0 1 0  1 1 0))   ; -Z
+  "Coins de chaque face (décalages 0 ou 1 depuis le coin bas du voxel), en bas à
+gauche, bas à droite, haut à droite, haut à gauche vus de face, comme
+BUILDER-QUAD.")
+
+(defun voxel-corner-light (part fx fy fz axis sx sy sz)
+  "Lumière du sommet dont le décalage depuis le centre du voxel est (SX SY SZ)
+(±1), sur une face d'axe AXIS dont la couche de devant est en (FX FY FZ)."
+  (declare (type fixnum fx fy fz axis sx sy sz) (optimize speed))
+  (flet ((solid (x y z) (if (zerop (the fixnum (voxel-part-voxel part x y z))) 0 1)))
+    (declare (inline solid))
+    ;; Les deux axes tangents : U et V.
+    (multiple-value-bind (ux uy uz vx vy vz)
+        (case axis
+          (0 (values 0 sy 0 0 0 sz))
+          (1 (values sx 0 0 0 0 sz))
+          (t (values sx 0 0 0 sy 0)))
+      (declare (type fixnum ux uy uz vx vy vz))
+      (let* ((side1 (solid (+ fx ux) (+ fy uy) (+ fz uz)))
+             (side2 (solid (+ fx vx) (+ fy vy) (+ fz vz)))
+             (corner (solid (+ fx ux vx) (+ fy uy vy) (+ fz uz vz)))
+             (level (if (and (= side1 1) (= side2 1)) 0 (- 3 side1 side2 corner))))
+        (aref (the (simple-array single-float (4)) *voxel-ao-levels*) level)))))
+
+(defun voxel-part-build-chunk (builder part palette cx cy cz)
+  "Remplit BUILDER (vidé d'abord ; capacité +VOXEL-CHUNK-MAX-QUADS+) avec les
+faces visibles du chunk (CX CY CZ) de PART, dans le repère de la pièce, couleurs
+de PALETTE et occlusion ambiante par sommet. Renvoie le nombre de faces.
+N'alloue pas."
+  (declare (type fixnum cx cy cz) (type voxel-palette palette) (optimize speed))
+  (builder-reset builder)
+  (let ((normals +voxel-face-normals+)
+        (corners +voxel-face-corners+)
+        (x0 (* cx +voxel-chunk+)) (y0 (* cy +voxel-chunk+)) (z0 (* cz +voxel-chunk+))
+        (faces 0))
+    (declare (type fixnum x0 y0 z0 faces))
+    (loop for y fixnum from y0 below (min (+ y0 +voxel-chunk+) (the fixnum (voxel-part-height part)))
+          do (loop for z fixnum from z0 below (min (+ z0 +voxel-chunk+) (the fixnum (voxel-part-depth part)))
+                   do (loop for x fixnum from x0 below (min (+ x0 +voxel-chunk+) (the fixnum (voxel-part-width part)))
+                            for index fixnum = (voxel-part-voxel part x y z)
+                            unless (zerop index)
+                              do (multiple-value-bind (r g b) (palette-rgb (aref palette index))
+                                   (dotimes (face 6)
+                                     (let* ((nx (aref normals (* 3 face)))
+                                            (ny (aref normals (+ 1 (* 3 face))))
+                                            (nz (aref normals (+ 2 (* 3 face))))
+                                            (fx (+ x nx)) (fy (+ y ny)) (fz (+ z nz)))
+                                       (when (zerop (the fixnum (voxel-part-voxel part fx fy fz)))
+                                         (incf faces)
+                                         (let ((axis (floor face 2))
+                                               (base (* 12 face)))
+                                           (macrolet ((corner (k)
+                                                        `(let ((ox (aref corners (+ base ,(* 3 k))))
+                                                               (oy (aref corners (+ base ,(+ 1 (* 3 k)))))
+                                                               (oz (aref corners (+ base ,(+ 2 (* 3 k))))))
+                                                           (values (float (+ x ox) 1f0)
+                                                                   (float (+ y oy) 1f0)
+                                                                   (float (+ z oz) 1f0)
+                                                                   (voxel-corner-light
+                                                                    part fx fy fz axis
+                                                                    (- (* 2 ox) 1) (- (* 2 oy) 1)
+                                                                    (- (* 2 oz) 1))))))
+                                             (multiple-value-bind (ax ay az al) (corner 0)
+                                               (multiple-value-bind (bx by bz bl) (corner 1)
+                                                 (multiple-value-bind (qx qy qz cl) (corner 2)
+                                                   (multiple-value-bind (dx dy dz dl) (corner 3)
+                                                     (builder-quad-colors
+                                                      builder ax ay az bx by bz qx qy qz dx dy dz
+                                                      0f0 0f0 1f0 1f0
+                                                      (* r al) (* g al) (* b al)
+                                                      (* r bl) (* g bl) (* b bl)
+                                                      (* r cl) (* g cl) (* b cl)
+                                                      (* r dl) (* g dl) (* b dl)))))))))))))))
+    faces))
+
+;;; Pose : matrice de chaque pièce dans le repère du modèle
+
+(defclass voxel-pose ()
+  ((matrices :initform (make-array 0) :accessor voxel-pose-matrices :type simple-vector
+             :documentation "Une mat4 par pièce : repère de la pièce → repère du modèle.")
+   (local :initform (make-mat4) :reader voxel-pose-local))
+  (:documentation "Matrices des pièces d'un modèle, préallouées."))
+
+(defun make-voxel-pose ()
+  (make-instance 'voxel-pose))
+
+(defun voxel-pose-ensure (pose model)
+  "Une matrice par pièce de MODEL (n'alloue que si leur nombre a changé)."
+  (let ((count (voxel-model-part-count model)))
+    (unless (= count (length (voxel-pose-matrices pose)))
+      (let ((matrices (make-array count)))
+        (dotimes (i count) (setf (aref matrices i) (make-mat4)))
+        (setf (voxel-pose-matrices pose) matrices))))
+  pose)
+
+(defun voxel-pose-matrix (pose index)
+  (aref (voxel-pose-matrices pose) index))
+
+(defun voxel-pose-rest! (pose model)
+  "Pose de repos : chaque pièce tournée autour de son pivot par sa rotation de
+repos, décalée de son OFFSET, dans le repère de son parent. Renvoie POSE."
+  (voxel-pose-ensure pose model)
+  (let ((parts (voxel-model-parts model))
+        (matrices (voxel-pose-matrices pose))
+        (local (voxel-pose-local pose)))
+    (dotimes (i (length parts))
+      (let* ((part (aref parts i))
+             (parent (voxel-part-parent part))
+             (out (aref matrices i)))
+        (mat4-from-quat-pivot! (if (minusp parent) out local)
+                               (voxel-part-rotation part)
+                               (voxel-part-pivot-x part) (voxel-part-pivot-y part)
+                               (voxel-part-pivot-z part)
+                               (voxel-part-offset-x part) (voxel-part-offset-y part)
+                               (voxel-part-offset-z part))
+        (unless (minusp parent)
+          (mat4-mul! out (aref matrices parent) local)))))
+  pose)
+
+(defun voxel-model-bounds (model pose)
+  "Boîte englobante des pièces visibles (leurs boîtes entières, pleines ou non)
+dans le repère du modèle, selon POSE : min-x min-y min-z max-x max-y max-z.
+Une boîte vide autour de l'origine sans pièce."
+  (let ((min-x most-positive-single-float) (min-y most-positive-single-float)
+        (min-z most-positive-single-float) (max-x most-negative-single-float)
+        (max-y most-negative-single-float) (max-z most-negative-single-float))
+    (loop for part across (voxel-model-parts model)
+          for i from 0
+          when (voxel-part-visible-p part)
+            do (let ((m (voxel-pose-matrix pose i)))
+                 (dolist (cx (list 0f0 (float (voxel-part-width part) 1f0)))
+                   (dolist (cy (list 0f0 (float (voxel-part-height part) 1f0)))
+                     (dolist (cz (list 0f0 (float (voxel-part-depth part) 1f0)))
+                       (multiple-value-bind (x y z) (mat4-transform-point m cx cy cz)
+                         (setf min-x (min min-x x) min-y (min min-y y) min-z (min min-z z)
+                               max-x (max max-x x) max-y (max max-y y) max-z (max max-z z))))))))
+    (if (> min-x max-x)
+        (values 0f0 0f0 0f0 0f0 0f0 0f0)
+        (values min-x min-y min-z max-x max-y max-z))))
+
+;;; Rendu : maillages des chunks sur le GPU
+
+(defclass voxel-part-meshes ()
+  ((part :initarg :part :reader meshes-part)
+   (meshes :initarg :meshes :reader meshes-vector :type simple-vector
+           :documentation "Un maillage par chunk, NIL pour un chunk vide."))
+  (:documentation "Les maillages d'une pièce."))
+
+(defclass voxel-renderer ()
+  ((builder :initform (make-mesh-builder +voxel-chunk-max-quads+) :reader renderer-builder)
+   (entries :initform (make-array 0 :adjustable t :fill-pointer 0) :reader renderer-entries)
+   (matrix :initform (make-mat4) :reader renderer-matrix))
+  (:documentation "Maillages GPU d'un modèle, chunk par chunk. Thread principal."))
+
+(defun make-voxel-renderer ()
+  (make-instance 'voxel-renderer))
+
+(defun unload-part-meshes (entry)
+  (let ((meshes (meshes-vector entry)))
+    (dotimes (i (length meshes))
+      (when (aref meshes i)
+        (unload-mesh (aref meshes i))
+        (setf (aref meshes i) nil)))))
+
+(defun unload-voxel-renderer (renderer)
+  "Libère tous les maillages de RENDERER."
+  (let ((entries (renderer-entries renderer)))
+    (map nil #'unload-part-meshes entries)
+    (setf (fill-pointer entries) 0))
+  renderer)
+
+(defun voxel-renderer-sync (renderer model &optional (max-chunks most-positive-fixnum))
+  "Refait les maillages des chunks sales de MODEL, au plus MAX-CHUNKS (les autres
+restent sales pour l'image suivante). Suit l'ajout, le retrait ou le
+remplacement de pièces. Renvoie le nombre de chunks refaits."
+  (let ((entries (renderer-entries renderer))
+        (parts (voxel-model-parts model))
+        (builder (renderer-builder renderer))
+        (palette (voxel-model-palette model))
+        (rebuilt 0))
+    ;; Pièces changées : nouvelle entrée, tout à refaire.
+    (dotimes (i (length parts))
+      (let ((part (aref parts i)))
+        (unless (and (< i (length entries)) (eq part (meshes-part (aref entries i))))
+          (let ((entry (make-instance 'voxel-part-meshes
+                                      :part part
+                                      :meshes (make-array (length (voxel-part-dirty part))
+                                                          :initial-element nil))))
+            (voxel-part-mark-all-dirty part)
+            (if (< i (length entries))
+                (progn (unload-part-meshes (aref entries i))
+                       (setf (aref entries i) entry))
+                (vector-push-extend entry entries))))))
+    (loop while (> (length entries) (length parts))
+          do (unload-part-meshes (vector-pop entries)))
+    ;; Chunks sales.
+    (loop for entry across entries
+          for part = (meshes-part entry)
+          for dirty = (voxel-part-dirty part)
+          for meshes = (meshes-vector entry)
+          do (multiple-value-bind (cw ch) (voxel-part-chunk-counts part)
+               (loop for chunk = (position 1 dirty)
+                     while (and chunk (< rebuilt max-chunks))
+                     do (let ((cx (mod chunk cw))
+                              (cy (mod (floor chunk cw) ch))
+                              (cz (floor chunk (* cw ch))))
+                          (setf (sbit dirty chunk) 0)
+                          (incf rebuilt)
+                          (when (aref meshes chunk)
+                            (unload-mesh (aref meshes chunk))
+                            (setf (aref meshes chunk) nil))
+                          (when (plusp (voxel-part-build-chunk builder part palette cx cy cz))
+                            (setf (aref meshes chunk) (load-mesh builder)))))))
+    rebuilt))
+
+(defun draw-voxel-model (shader renderer pose &optional root)
+  "Dessine les pièces visibles du modèle de RENDERER (après VOXEL-RENDERER-SYNC),
+placées par POSE puis par la matrice ROOT (NIL : le modèle est déjà dans le
+monde). Après USE-FLAT-SHADER ou USE-PS1-SHADER."
+  (let ((entries (renderer-entries renderer))
+        (matrix (renderer-matrix renderer))
+        (white (white-texture)))
+    (dotimes (i (min (length entries) (length (voxel-pose-matrices pose))))
+      (let ((entry (aref entries i)))
+        (when (voxel-part-visible-p (meshes-part entry))
+          (let ((part-matrix (voxel-pose-matrix pose i)))
+            (if root
+                (mat4-mul! matrix root part-matrix)
+                (replace matrix part-matrix))
+            (loop for mesh across (the simple-vector (meshes-vector entry))
+                  when mesh do (draw-mesh shader mesh white matrix))))))))

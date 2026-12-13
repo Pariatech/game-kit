@@ -41,6 +41,7 @@ Noyau d'un jeu en Common Lisp (SBCL, raylib) que Claude Code modifie **à chaud*
 - **Collisions** (`collide.lisp`) : cylindre contre la grille, résolu axe par axe (glissement le long des murs) ; acteur avec gravité, marches, escaliers et saut.
 - **Hachage spatial** (`spatial.lisp`) : voisins d'un point sans tout parcourir, préalloué.
 - **Navigation** (`nav.lisp`) : plan des passages entre colonnes, champs de flux et A*, sans allocation par recherche.
+- **Modèles en voxels** (`voxel-model.lisp`) : palette de 256 couleurs, pièces en arbre avec pivots, maillage par chunks avec occlusion ambiante, pose, dessin. Voir « Modèles en voxels » plus bas.
 - **ECS** (`ecs.lisp`) : entités en handles à génération, composants en tableaux typés (SoA), requêtes sans allocation, colonnes refaites au rechargement.
 - **Banc d'essai de rendu** (`bench.lisp`) : 10 000 sprites par `DrawTexturePro` ou par `rlgl`. Voir [docs/mesures.md](docs/mesures.md).
 
@@ -345,6 +346,29 @@ File de requêtes d'A* : chaque demandeur (un entier) dépose sa requête, trait
 - 61 composants au plus ; chaque entité a un masque sur 62 bits (un bit par composant, plus « vivante »). Les masques tiennent dans un fixnum : SBCL compile mal, par `compile-file`, un `load-time-value` déclaré `(unsigned-byte 64)`.
 - **Rechargement :** composants et champs gardent leur numéro (par nom). Redéfinir un composant (champ ajouté, type changé) refait les colonnes des mondes vivants, en gardant les valeurs qui tiennent dans le nouveau type ; recompiler ensuite le code qui l'utilise (`game_reload` le fait, les fichiers suivants étant rechargés).
 
+## Modèles en voxels
+
+`voxel-model.lisp` : modèles faits dans l'éditeur [voxelite](../voxelite), chargés et dessinés par les jeux.
+
+```lisp
+(let* ((model (make-voxel-model))                       ; palette par défaut (256 ARGB)
+       (body (make-voxel-part "corps" 8 12 4 :offset '(-4 0 -2)))
+       (arm (make-voxel-part "bras" 2 6 2 :pivot '(1 6 1) :offset '(8 4 1))))
+  (voxel-model-add-part model body)                     ; racine : index 0
+  (voxel-model-add-part model arm "corps")              ; enfant : le parent d'abord
+  (setf (voxel-part-voxel body 3 5 1) 42)               ; index de palette, 0 = vide
+  (quat-from-axis-angle! (voxel-part-rotation arm) 1f0 0f0 0f0 0.5f0)) ; autour du pivot
+(voxel-renderer-sync renderer model)                    ; remaille les chunks sales (GPU)
+(voxel-pose-rest! pose model)                           ; matrices des pièces
+(draw-voxel-model shader renderer pose root-matrix)     ; après use-flat-shader ou use-ps1-shader
+```
+
+- **Pièce :** boîte de 1 à 256 voxels par axe, un octet par voxel (index de palette ; 0 vide). Voxel (X Y Z) dans le cube (X Y Z)–(X+1 Y+1 Z+1) de la pièce. Placée dans son parent par sa rotation de repos autour de son pivot, puis son `offset`.
+- **Palette :** `(voxel-model-palette model)`, 256 couleurs `#xAARRGGBB` ; `default-voxel-palette` : 1 à 15 gris, puis 15 teintes × 16 nuances. Après un changement : `voxel-model-mark-all-dirty`.
+- **Chunks de 16³** : au pire (damier) 12 288 faces, sous la limite d'un maillage. `(setf voxel-part-voxel)` marque le chunk du voxel et ceux de ses voisins ; `voxel-renderer-sync` (avec un plafond de chunks par appel, facultatif) ne refait que ceux-là, et suit l'ajout ou le remplacement de pièces.
+- **Occlusion ambiante par sommet**, dans une pièce (pas d'une pièce à l'autre : elles bougent) ; niveaux dans `*voxel-ao-levels*`.
+- `voxel-part-build-chunk` remplit un constructeur sans GPU (testé), sans allocation ; `voxel-model-bounds` donne la boîte du modèle selon une pose.
+
 ## Règles du jeu hôte
 
 - **raylib :** ne jamais l'appeler hors du thread principal ; passer par `call-in-main-thread`.
@@ -374,7 +398,8 @@ Les suites couvrent :
 - l'horloge ;
 - le texte sans allocation ;
 - la souris simulée ;
-- les maths 3D, les quaternions, la caméra en orbite et le constructeur de maillage (sans allocation).
+- les maths 3D, les quaternions, la caméra en orbite et le constructeur de maillage (sans allocation) ;
+- les modèles en voxels : faces cachées, occlusion ambiante, chunks, pose (sans allocation).
 
 Tout tourne sans fenêtre.
 

@@ -110,4 +110,22 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:define-component #:component-id #:components-mask
    #:entity-index #:entity-generation #:entity-handle #:entity-alive-p
    #:spawn-entity #:despawn-entity #:add-component #:remove-component
-   #:has-component-p #:do-entities))
+   #:has-component-p #:do-entities
+   ;; Modèles en voxels (voxel-model.lisp)
+   #:voxel-array #:voxel-palette #:+voxel-chunk+ #:+voxel-max-size+ #:+voxel-chunk-max-quads+
+   #:palette-rgb #:argb #:hsv-argb #:default-voxel-palette
+   #:voxel-part #:make-voxel-part #:voxel-part-name #:voxel-part-parent
+   #:voxel-part-width #:voxel-part-height #:voxel-part-depth #:voxel-part-voxels
+   #:voxel-part-pivot-x #:voxel-part-pivot-y #:voxel-part-pivot-z
+   #:voxel-part-offset-x #:voxel-part-offset-y #:voxel-part-offset-z
+   #:voxel-part-rotation #:voxel-part-visible-p #:voxel-part-dirty
+   #:voxel-part-chunk-counts #:voxel-part-in-bounds-p #:voxel-part-voxel
+   #:voxel-part-mark-dirty #:voxel-part-mark-all-dirty #:voxel-part-count
+   #:voxel-model #:make-voxel-model #:voxel-model-palette #:voxel-model-parts
+   #:voxel-model-part-count #:voxel-model-part #:voxel-model-part-index
+   #:voxel-model-add-part #:voxel-model-mark-all-dirty
+   #:*voxel-ao-levels* #:voxel-part-build-chunk
+   #:voxel-pose #:make-voxel-pose #:voxel-pose-ensure #:voxel-pose-matrix #:voxel-pose-rest!
+   #:voxel-model-bounds
+   #:voxel-renderer #:make-voxel-renderer #:unload-voxel-renderer #:voxel-renderer-sync
+   #:draw-voxel-model))
