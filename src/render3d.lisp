@@ -934,9 +934,10 @@ void main() {
   }
   gl_Position = clip;
   // Éclairage par sommet.
-  vec3 normal = mat3(model) * a_normal;
-  bool directional = dot(normal, normal) > 0.25;
-  if (directional) normal = normalize(normal);
+  // Le test « sommet sans normale » avant la matrice : une échelle (pièce
+  // fine d'un modèle en voxels) raccourcit la normale transformée.
+  bool directional = dot(a_normal, a_normal) > 0.25;
+  vec3 normal = directional ? normalize(mat3(model) * a_normal) : vec3(0.0);
   vec3 light = u_ambient;
   for (int i = 0; i < 8; i++) {
     if (i >= u_light_count) break;
@@ -1165,8 +1166,9 @@ void main() {
   mat4 view_projection = mat4(u_view_projection[0], u_view_projection[1],
                               u_view_projection[2], u_view_projection[3]);
   gl_Position = view_projection * (model * vec4(a_position, 1.0));
-  vec3 normal = mat3(model) * a_normal;
-  float lambert = dot(normal, normal) > 0.25 ? max(dot(normalize(normal), u_light_dir), 0.0) : 1.0;
+  // Le test « sommet sans normale » avant la matrice (une échelle la raccourcit).
+  float lambert = dot(a_normal, a_normal) > 0.25
+                  ? max(dot(normalize(mat3(model) * a_normal), u_light_dir), 0.0) : 1.0;
   v_color = a_color * (u_ambient + u_light_color * lambert);
   v_uv = a_uv;
 }

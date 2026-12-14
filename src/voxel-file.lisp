@@ -2,11 +2,11 @@
 
 ;;; Format .vxl : un modèle en S-expressions, lisible et comparable dans git.
 ;;;
-;;; (:voxelite 1
+;;; (:voxelite 2
 ;;;  :palette #(#xFF000000 ...)                       ; 256 couleurs ARGB
 ;;;  :parts ((:name "corps" :parent nil :size (8 12 4)
 ;;;           :pivot (4.0 0.0 2.0) :offset (0.0 6.0 0.0) :rotation (0.0 0.0 0.0 1.0)
-;;;           :visible t
+;;;           :visible t :resolution 2                          ; finesse, omise si 1
 ;;;           :voxels ((y z (x0 count index) ...) ...))  ; suites par rangée ; rangées vides omises
 ;;;          (:name "tete" :parent "corps" ...))
 ;;;  :clips ((:name "marche" :duration 1.0 :loop t
@@ -18,19 +18,22 @@
 ;;; lecture est sûre : pas d'évaluation (#.), pas de #S, #P ni #+, symboles lus
 ;;; dans un package jetable ; tout est validé avant de construire le modèle.
 
-(defconstant +voxel-file-version+ 1)
+(defconstant +voxel-file-version+ 2
+  "Version écrite. 2 : finesse par pièce (:resolution, omise si 1), pivot et
+décalage en blocs. Une version 1 se lit comme une 2 où toute pièce est à 1.")
 
 ;;; Écriture
 
 (defun write-voxel-part (part parent-name stream)
   (flet ((triple (a b c) (format nil "(~f ~f ~f)" a b c)))
-    (format stream "~%  (:name ~s :parent ~:[nil~;~:*~s~] :size (~d ~d ~d)~%   :pivot ~a :offset ~a~%   :rotation (~{~f~^ ~}) :visible ~:[nil~;t~]~%   :voxels ("
+    (format stream "~%  (:name ~s :parent ~:[nil~;~:*~s~] :size (~d ~d ~d)~%   :pivot ~a :offset ~a~%   :rotation (~{~f~^ ~}) :visible ~:[nil~;t~]~@[ :resolution ~d~]~%   :voxels ("
             (voxel-part-name part) parent-name
             (voxel-part-width part) (voxel-part-height part) (voxel-part-depth part)
             (triple (voxel-part-pivot-x part) (voxel-part-pivot-y part) (voxel-part-pivot-z part))
             (triple (voxel-part-offset-x part) (voxel-part-offset-y part) (voxel-part-offset-z part))
             (coerce (voxel-part-rotation part) 'list)
-            (voxel-part-visible-p part))
+            (voxel-part-visible-p part)
+            (let ((r (voxel-part-resolution part))) (unless (= r 1) r)))
     (let ((first-row t))
       (dotimes (y (voxel-part-height part))
         (dotimes (z (voxel-part-depth part))
@@ -159,6 +162,10 @@ l'ordre. Renvoie la pièce et l'index de son parent (-1 pour une racine)."
                                                    parent name))))
           (part (destructuring-bind (w h d) size
                   (make-voxel-part name w h d
+                                   :resolution (let ((r (or (plist-value form :resolution) 1)))
+                                                 (unless (member r *voxel-resolutions*)
+                                                   (voxel-file-error "finesse de ~s invalide : ~s." name r))
+                                                 r)
                                    :pivot (real-triple (or (plist-value form :pivot) '(0 0 0)) "pivot")
                                    :offset (real-triple (or (plist-value form :offset) '(0 0 0))
                                                         "offset")))))
@@ -235,8 +242,8 @@ l'ordre. Renvoie la pièce et l'index de son parent (-1 pour une racine)."
   "Un modèle depuis la forme lue d'un fichier .vxl, validée."
   (unless (and (consp form) (eq (first form) :voxelite))
     (voxel-file-error "ce n'est pas un modèle voxelite."))
-  (unless (eql (second form) +voxel-file-version+)
-    (voxel-file-error "version ~s inconnue (attendue : ~d)." (second form) +voxel-file-version+))
+  (unless (member (second form) '(1 2))
+    (voxel-file-error "version ~s inconnue (attendue : 1 ou ~d)." (second form) +voxel-file-version+))
   (let ((plist (cddr form))
         (model (make-voxel-model)))
     (unless (evenp (length plist)) (voxel-file-error "propriétés mal formées."))

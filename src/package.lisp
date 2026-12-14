@@ -131,7 +131,8 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:voxel-clip #:make-voxel-clip #:copy-voxel-clip #:voxel-clip-name #:voxel-clip-duration
    #:voxel-clip-loop-p #:voxel-clip-tracks #:voxel-clip-track #:voxel-clip-time #:voxel-track-sample
    #:voxel-model-clips #:voxel-model-clip #:voxel-model-add-clip
-   #:voxel-pose #:make-voxel-pose #:voxel-pose-ensure #:voxel-pose-matrix #:voxel-pose-rest!
+   #:voxel-pose #:make-voxel-pose #:voxel-pose-ensure #:voxel-pose-matrix #:voxel-pose-frame #:voxel-pose-rest!
+   #:voxel-part-resolution #:*voxel-resolutions*
    #:voxel-pose-evaluate!
    #:voxel-model-bounds
    #:voxel-renderer #:make-voxel-renderer #:unload-voxel-renderer #:voxel-renderer-sync

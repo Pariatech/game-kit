@@ -132,6 +132,33 @@ face entre eux."
     (is (points-near-p '(14.5f0 5f0 4.5f0) (point (game-kit:voxel-pose-matrix pose 1) 0.5f0 0f0 0.5f0)))
     (signals error (game-kit:voxel-model-add-part model (game-kit:make-voxel-part "x" 1 1 1) 5))))
 
+(test pose-of-a-finer-part
+  ;; Un bras de finesse 2 (2 × 8 × 2 voxels = 1 × 4 × 1 blocs) et une main de
+  ;; finesse 1, enfant du bras : pivot, décalages et enfants comptent en blocs.
+  (let* ((model (game-kit:make-voxel-model))
+         (body (game-kit:make-voxel-part "corps" 4 6 2 :offset '(10 0 0)))
+         (arm (game-kit:make-voxel-part "bras" 2 8 2 :resolution 2 :pivot '(0.5 4 0.5) :offset '(4 1 0)))
+         (hand (game-kit:make-voxel-part "main" 1 1 1 :offset '(0 -1 0)))
+         (pose (game-kit:make-voxel-pose)))
+    (game-kit:voxel-model-add-part model body)
+    (game-kit:voxel-model-add-part model arm "corps")
+    (game-kit:voxel-model-add-part model hand "bras")
+    (game-kit:voxel-pose-rest! pose model)
+    (is (points-near-p '(15f0 5f0 1f0) (point (game-kit:voxel-pose-matrix pose 1) 2f0 8f0 2f0))
+        "Le coin du bras : 2 × 8 × 2 voxels fins, 1 × 4 × 1 blocs.")
+    (is (points-near-p '(15f0 1f0 0f0) (point (game-kit:voxel-pose-frame pose 1) 1f0 0f0 0f0))
+        "Le repère du bras est en blocs.")
+    (is (points-near-p '(14f0 0f0 0f0) (point (game-kit:voxel-pose-matrix pose 2) 0f0 0f0 0f0))
+        "La main se place en blocs dans le bras, pas en voxels fins.")
+    ;; Bras levé de 90° : le pivot (en blocs) reste en place.
+    (game-kit:quat-from-axis-angle! (game-kit:voxel-part-rotation arm) -1f0 0f0 0f0 +half-pi+)
+    (game-kit:voxel-pose-rest! pose model)
+    (is (points-near-p '(14.5f0 5f0 0.5f0) (point (game-kit:voxel-pose-matrix pose 1) 1f0 8f0 1f0)))
+    (is (points-near-p '(14.5f0 5f0 4.5f0) (point (game-kit:voxel-pose-matrix pose 1) 1f0 0f0 1f0)))
+    (is (equal '(10f0 0f0 0f0 15f0 6f0 5.5f0)
+               (mapcar (lambda (v) (/ (fround v 0.001) 1000)) (multiple-value-list (game-kit:voxel-model-bounds model pose)))))
+    (signals error (game-kit:make-voxel-part "x" 1 1 1 :resolution 3))))
+
 (test model-bounds
   (let* ((model (game-kit:make-voxel-model))
          (pose (game-kit:make-voxel-pose)))
@@ -282,7 +309,8 @@ face entre eux."
     (setf (game-kit:voxel-part-voxel body 4 2 1) 255
           (game-kit:voxel-part-voxel head 1 1 1) 1)
     (game-kit:quat-from-axis-angle! (game-kit:voxel-part-rotation head) 0f0 1f0 0f0 0.5f0)
-    (setf (game-kit:voxel-part-visible-p head) nil)
+    (setf (game-kit:voxel-part-visible-p head) nil
+          (game-kit:voxel-part-resolution head) 2)
     (game-kit:voxel-model-add-part model body)
     (game-kit:voxel-model-add-part model head "corps")
     (game-kit:voxel-model-add-clip
@@ -318,7 +346,16 @@ face entre eux."
                                 (coerce (game-kit:voxel-part-rotation b) 'list)))
              (is (eq (game-kit:voxel-part-visible-p a) (game-kit:voxel-part-visible-p b)))
              (is (= (game-kit:voxel-part-pivot-x a) (game-kit:voxel-part-pivot-x b)))
-             (is (= (game-kit:voxel-part-offset-y a) (game-kit:voxel-part-offset-y b))))
+             (is (= (game-kit:voxel-part-offset-y a) (game-kit:voxel-part-offset-y b)))
+             (is (= (game-kit:voxel-part-resolution a) (game-kit:voxel-part-resolution b))))
+    (is (search ":resolution 2" text))
+    (is (= 1 (count-if (lambda (i) (search ":resolution" text :start2 i))
+                       (list 0 (1+ (search ":resolution" text)))))
+        "La finesse 1 n'est pas écrite.")
+    ;; Un fichier version 1 (sans finesse) se lit, toute pièce à 1.
+    (let ((old (read-model-text (substitute-string (substitute-string text "(:voxelite 2" "(:voxelite 1")
+                                                   " :resolution 2" ""))))
+      (is (every (lambda (p) (= 1 (game-kit:voxel-part-resolution p))) (game-kit:voxel-model-parts old))))
     (let ((clip (game-kit:voxel-model-clip copy "hoche")))
       (is (game-kit:voxel-clip-loop-p clip))
       (is (= 1 (game-kit:voxel-clip-duration clip)))
@@ -334,7 +371,7 @@ face entre eux."
                (error () t))))
       (is (not (rejected-p good)))
       (is (rejected-p "(:autre 1)"))
-      (is (rejected-p (substitute-string good ":voxelite 1" ":voxelite 9")))
+      (is (rejected-p (substitute-string good ":voxelite 2" ":voxelite 9")))
       (is (rejected-p (substitute-string good "(0 3 200)" "(0 9 200)")) "Suite hors de la pièce.")
       (is (rejected-p (substitute-string good ":parent \"corps\"" ":parent \"bras\"")))
       (is (rejected-p (substitute-string good ":size (5 3 2)" ":size (500 3 2)")))
@@ -343,7 +380,9 @@ face entre eux."
       (is (rejected-p (substitute-string good "(\"tête\"" "(\"pied\"")) "Piste d'une pièce inconnue.")
       (is (rejected-p (substitute-string good ":duration 1.0" ":duration 0")))
       (is (rejected-p (substitute-string good ":pos (0.0 1.0 0.0)" ":pos (0.0 1.0)")))
-      (is (rejected-p (substitute-string good ":interp :step" ":interp :cubic"))))))
+      (is (rejected-p (substitute-string good ":interp :step" ":interp :cubic")))
+      (is (rejected-p (substitute-string good ":resolution 2" ":resolution 3")))
+      (is (rejected-p (substitute-string good "(:voxelite 2" "(:voxelite 3"))))))
 
 (defun substitute-string (text old new)
   (let ((start (search old text)))

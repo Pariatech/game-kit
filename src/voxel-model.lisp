@@ -10,9 +10,15 @@
 ;;; (X Y Z)–(X+1 Y+1 Z+1) du repère de la pièce, à l'indice X + W·(Z + D·Y) :
 ;;; une tranche horizontale est contiguë.
 ;;;
+;;; Unités : le modèle compte en blocs. Une pièce a une finesse RESOLUTION (1,
+;;; 2, 4 ou 8) : ses voxels mesurent 1/RESOLUTION bloc. Ce qui la place est en
+;;; blocs : pivot, décalage, déplacements des clés. Le voxel (X Y Z) occupe
+;;; donc (X Y Z)/r–(X+1 Y+1 Z+1)/r du repère de la pièce (en blocs).
+;;;
 ;;; Placement d'une pièce dans son parent (ou dans le modèle) : rotation de
-;;; repos ROTATION autour du pivot (PIVOT-X PIVOT-Y PIVOT-Z, en voxels de la
-;;; pièce), puis translation OFFSET. Un parent vient toujours avant ses enfants.
+;;; repos ROTATION autour du pivot (PIVOT-X PIVOT-Y PIVOT-Z, en blocs depuis
+;;; le coin de la pièce), puis translation OFFSET (en blocs, dans le repère du
+;;; parent). Un parent vient toujours avant ses enfants.
 ;;;
 ;;; Données sans GPU (testées sans fenêtre). Le GPU est dans VOXEL-RENDERER :
 ;;; un maillage par chunk de 16³ non vide, refait quand le chunk est marqué sale.
@@ -23,7 +29,8 @@
 (deftype voxel-palette () '(simple-array (unsigned-byte 32) (256)))
 
 (defconstant +voxel-chunk+ 16 "Côté d'un chunk, en voxels.")
-(defconstant +voxel-max-size+ 256 "Taille maximale d'une pièce, par axe.")
+(defconstant +voxel-max-size+ 256 "Taille maximale d'une pièce, par axe, en voxels.")
+(defparameter *voxel-resolutions* '(1 2 4 8) "Finesses permises : voxels par bloc.")
 (defconstant +voxel-chunk-max-quads+ (* 6 (floor (expt +voxel-chunk+ 3) 2))
   "Faces d'un chunk au pire (damier) : 12 288, sous la limite de 16 384 quads
 d'un maillage.")
@@ -90,6 +97,8 @@ nuances chacune (16 à 255), des plus sombres aux plus claires."
    (offset-z :initform 0f0 :accessor voxel-part-offset-z :type single-float)
    (rotation :initform (make-quat) :reader voxel-part-rotation :type quat
              :documentation "Rotation de repos autour du pivot.")
+   (resolution :initform 1 :accessor voxel-part-resolution :type (integer 1 8)
+               :documentation "Voxels par bloc, par axe (1, 2, 4 ou 8).")
    (visible :initform t :accessor voxel-part-visible-p)
    (dirty :initarg :dirty :reader voxel-part-dirty :type simple-bit-vector
           :documentation "Un bit par chunk à remailler."))
@@ -110,10 +119,11 @@ nuances chacune (16 à 255), des plus sombres aux plus claires."
   (values (chunk-span (voxel-part-width part)) (chunk-span (voxel-part-height part))
           (chunk-span (voxel-part-depth part))))
 
-(defun make-voxel-part (name width height depth &key (parent -1)
+(defun make-voxel-part (name width height depth &key (parent -1) (resolution 1)
                                                      (pivot '(0 0 0)) (offset '(0 0 0)))
-  "Pièce vide de WIDTH × HEIGHT × DEPTH voxels (1 à 256). PIVOT et OFFSET :
-listes de trois nombres."
+  "Pièce vide de WIDTH × HEIGHT × DEPTH voxels (1 à 256), de finesse RESOLUTION
+(voxels par bloc). PIVOT et OFFSET : listes de trois nombres, en blocs."
+  (assert (member resolution *voxel-resolutions*) () "Finesse ~a hors de ~a." resolution *voxel-resolutions*)
   (dolist (size (list width height depth))
     (assert (<= 1 size +voxel-max-size+) () "Taille de pièce hors de 1 à ~d : ~a."
             +voxel-max-size+ size))
@@ -126,6 +136,7 @@ listes de trois nombres."
                              :dirty (make-array (* (chunk-span width) (chunk-span height)
                                                    (chunk-span depth))
                                                 :element-type 'bit :initial-element 1))))
+    (setf (voxel-part-resolution part) resolution)
     (destructuring-bind (px py pz) pivot
       (setf (voxel-part-pivot-x part) (float px 1f0)
             (voxel-part-pivot-y part) (float py 1f0)
@@ -500,7 +511,11 @@ ROTATION, renvoie le déplacement x y z. Sans allocation."
 
 (defclass voxel-pose ()
   ((matrices :initform (make-array 0) :accessor voxel-pose-matrices :type simple-vector
-             :documentation "Une mat4 par pièce : repère de la pièce → repère du modèle.")
+             :documentation "Une mat4 par pièce : voxels de la pièce → repère du modèle
+(le repère × l'échelle 1/finesse).")
+   (frames :initform (make-array 0) :accessor voxel-pose-frames :type simple-vector
+           :documentation "Une mat4 par pièce : repère de la pièce, en blocs → repère du
+modèle. Celui des enfants, du pivot et des clés.")
    (local :initform (make-mat4) :reader voxel-pose-local)
    (rotation :initform (make-quat) :reader voxel-pose-rotation))
   (:documentation "Matrices des pièces d'un modèle, préallouées."))
@@ -512,13 +527,23 @@ ROTATION, renvoie le déplacement x y z. Sans allocation."
   "Une matrice par pièce de MODEL (n'alloue que si leur nombre a changé)."
   (let ((count (voxel-model-part-count model)))
     (unless (= count (length (voxel-pose-matrices pose)))
-      (let ((matrices (make-array count)))
-        (dotimes (i count) (setf (aref matrices i) (make-mat4)))
-        (setf (voxel-pose-matrices pose) matrices))))
+      (let ((matrices (make-array count))
+            (frames (make-array count)))
+        (dotimes (i count)
+          (setf (aref matrices i) (make-mat4)
+                (aref frames i) (make-mat4)))
+        (setf (voxel-pose-matrices pose) matrices
+              (voxel-pose-frames pose) frames))))
   pose)
 
 (defun voxel-pose-matrix (pose index)
+  "Voxels de la pièce INDEX → repère du modèle."
   (aref (voxel-pose-matrices pose) index))
+
+(defun voxel-pose-frame (pose index)
+  "Repère de la pièce INDEX (en blocs, sans l'échelle de sa finesse) → repère
+du modèle : celui où se placent ses enfants, son pivot et ses clés."
+  (aref (voxel-pose-frames pose) index))
 
 (defun voxel-pose-evaluate! (pose model clip time)
   "Pose de MODEL au temps TIME (secondes) de CLIP : chaque pièce animée prend
@@ -528,13 +553,14 @@ allocation (sauf si le nombre de pièces a changé). Renvoie POSE."
   (voxel-pose-ensure pose model)
   (let ((parts (voxel-model-parts model))
         (matrices (voxel-pose-matrices pose))
+        (frames (voxel-pose-frames pose))
         (local (voxel-pose-local pose))
         (rotation (voxel-pose-rotation pose))
         (time (if clip (voxel-clip-time clip time) 0f0)))
     (dotimes (i (length parts))
       (let* ((part (aref parts i))
              (parent (voxel-part-parent part))
-             (out (aref matrices i))
+             (out (aref frames i))
              (track (and clip (voxel-clip-track clip (voxel-part-name part)))))
         (multiple-value-bind (dx dy dz)
             (if track
@@ -548,7 +574,13 @@ allocation (sauf si le nombre de pièces a changé). Renvoie POSE."
                                  (+ (voxel-part-offset-x part) dx) (+ (voxel-part-offset-y part) dy)
                                  (+ (voxel-part-offset-z part) dz)))
         (unless (minusp parent)
-          (mat4-mul! out (aref matrices parent) local)))))
+          (mat4-mul! out (aref frames parent) local))
+        ;; Voxels : le repère × l'échelle 1/r (les trois premières colonnes).
+        (let ((voxels (aref matrices i))
+              (k (/ 1f0 (float (the fixnum (voxel-part-resolution part)) 1f0))))
+          (replace voxels out)
+          (dotimes (e 12)
+            (setf (aref voxels e) (* k (aref voxels e))))))))
   pose)
 
 (defun voxel-pose-rest! (pose model)
