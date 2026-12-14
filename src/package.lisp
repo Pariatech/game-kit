@@ -126,7 +126,7 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:voxel-model-add-part #:voxel-model-mark-all-dirty
    #:*voxel-ao-levels* #:voxel-part-build-chunk
    #:voxel-key #:make-voxel-key #:voxel-key-time #:voxel-key-x #:voxel-key-y #:voxel-key-z
-   #:voxel-key-rotation #:voxel-track #:make-voxel-track #:voxel-track-part #:voxel-track-keys
+   #:voxel-key-rotation #:voxel-key-interpolation #:voxel-interpolation #:voxel-track #:make-voxel-track #:voxel-track-part #:voxel-track-keys
    #:voxel-clip #:make-voxel-clip #:copy-voxel-clip #:voxel-clip-name #:voxel-clip-duration
    #:voxel-clip-loop-p #:voxel-clip-tracks #:voxel-clip-track #:voxel-clip-time #:voxel-track-sample
    #:voxel-model-clips #:voxel-model-clip #:voxel-model-add-clip

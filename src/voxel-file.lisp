@@ -11,7 +11,8 @@
 ;;;          (:name "tete" :parent "corps" ...))
 ;;;  :clips ((:name "marche" :duration 1.0 :loop t
 ;;;           :tracks (("bras" (0.0 :pos (0.0 0.0 0.0) :rot (0.0 0.0 0.0 1.0))   ; temps, déplacement,
-;;;                            (0.5 :pos (0.0 1.0 0.0) :rot (0.38 0.0 0.0 0.92))))))  ; rotation
+;;;                            (0.5 :pos (0.0 1.0 0.0) :rot (0.38 0.0 0.0 0.92) :interp :step)))))
+;;; (rotation ; :interp :smooth ou :step jusqu'à la clé suivante, :linear omis)
 ;;;
 ;;; Les noms de pièces sont uniques ; un parent est nommé et le précède. La
 ;;; lecture est sûre : pas d'évaluation (#.), pas de #S, #P ni #+, symboles lus
@@ -54,9 +55,11 @@
         for first-track = t then nil
         do (format stream "~:[~%    ~;~](~s" first-track (voxel-track-part track))
            (loop for key across (voxel-track-keys track)
-                 do (format stream "~%     (~f :pos (~f ~f ~f) :rot (~{~f~^ ~}))"
+                 do (format stream "~%     (~f :pos (~f ~f ~f) :rot (~{~f~^ ~})~@[ :interp ~(~s~)~])"
                             (voxel-key-time key) (voxel-key-x key) (voxel-key-y key) (voxel-key-z key)
-                            (coerce (voxel-key-rotation key) 'list)))
+                            (coerce (voxel-key-rotation key) 'list)
+                            (let ((mode (voxel-key-interpolation key)))
+                              (unless (eq mode :linear) mode))))
            (format stream ")"))
   (format stream "))"))
 
@@ -215,10 +218,14 @@ l'ordre. Renvoie la pièce et l'index de son parent (-1 pour une racine)."
                                               (unless (and (consp key) (realp (first key))
                                                            (<= 0 (first key)) (evenp (length (rest key))))
                                                 (voxel-file-error "image clé mal formée dans ~s : ~s." name key))
-                                              (let ((rot (or (plist-value (rest key) :rot) '(0 0 0 1))))
+                                              (let ((rot (or (plist-value (rest key) :rot) '(0 0 0 1)))
+                                                    (interp (or (plist-value (rest key) :interp) :linear)))
                                                 (unless (and (listp rot) (= 4 (length rot)) (every #'realp rot))
                                                   (voxel-file-error "rotation invalide dans ~s : ~s." name rot))
+                                                (unless (typep interp 'voxel-interpolation)
+                                                  (voxel-file-error "interpolation invalide dans ~s : ~s." name interp))
                                                 (make-voxel-key (first key)
+                                                                :interpolation interp
                                                                 :offset (real-triple (or (plist-value (rest key) :pos)
                                                                                          '(0 0 0))
                                                                                      "pos")

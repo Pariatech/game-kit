@@ -346,31 +346,59 @@ N'alloue pas."
 ;;; par pièce animée, nommée comme la pièce. Une image clé donne, à son temps,
 ;;; la rotation de la pièce autour de son pivot (elle remplace la rotation de
 ;;; repos) et un déplacement ajouté à son décalage de repos. Entre deux images
-;;; clés : interpolation linéaire du déplacement, sphérique de la rotation ;
-;;; avant la première et après la dernière, leur valeur. Une pièce sans piste
-;;; reste au repos.
+;;; clés, selon le mode de la première (son INTERPOLATION) : :LINEAR,
+;;; interpolation linéaire du déplacement, sphérique de la rotation ; :SMOOTH,
+;;; de même avec un départ et une arrivée adoucis (smoothstep du temps) ;
+;;; :STEP, la valeur de la première jusqu'à la suivante. Avant la première clé
+;;; et après la dernière, leur valeur. Une pièce sans piste reste au repos.
 ;;;
 ;;; Clips, pistes et images clés se traitent comme des valeurs : pour changer un
 ;;; clip, en construire un autre (COPY-VOXEL-CLIP) ; un éditeur peut alors garder
 ;;; les anciens pour annuler.
 
-(defstruct (voxel-key (:constructor %make-voxel-key (time x y z rotation)))
-  (time 0f0 :type single-float)
-  (x 0f0 :type single-float) (y 0f0 :type single-float) (z 0f0 :type single-float)
-  (rotation (make-quat) :type quat))
+(deftype voxel-interpolation () '(member :linear :smooth :step))
 
-(defun make-voxel-key (time &key (offset '(0 0 0)) (rotation '(0 0 0 1)))
+(defclass voxel-key ()
+  ((time :initarg :time :reader voxel-key-time :type single-float)
+   (x :initarg :x :reader voxel-key-x :type single-float)
+   (y :initarg :y :reader voxel-key-y :type single-float)
+   (z :initarg :z :reader voxel-key-z :type single-float)
+   (rotation :initarg :rotation :reader voxel-key-rotation :type quat)
+   (interpolation :initarg :interpolation :initform :linear :reader voxel-key-interpolation
+                  :type voxel-interpolation))
+  (:documentation "Une image clé (une valeur : ne pas la changer, en faire une autre)."))
+
+(defmethod print-object ((key voxel-key) stream)
+  (print-unreadable-object (key stream :type t)
+    (format stream "~,3fs (~,2f ~,2f ~,2f) ~{~,3f~^ ~} ~(~a~)" (voxel-key-time key) (voxel-key-x key)
+            (voxel-key-y key) (voxel-key-z key) (coerce (voxel-key-rotation key) 'list)
+            (voxel-key-interpolation key))))
+
+(defun %make-voxel-key (time x y z rotation interpolation)
+  (make-instance 'voxel-key :time time :x x :y y :z z :rotation rotation :interpolation interpolation))
+
+(defun make-voxel-key (time &key (offset '(0 0 0)) (rotation '(0 0 0 1)) (interpolation :linear))
   "Image clé au temps TIME (secondes) : OFFSET, déplacement (x y z) ajouté au
-décalage de repos ; ROTATION, quaternion (x y z w) autour du pivot."
+décalage de repos ; ROTATION, quaternion (x y z w) autour du pivot ;
+INTERPOLATION, le mode jusqu'à la clé suivante (:LINEAR, :SMOOTH, :STEP)."
+  (check-type interpolation voxel-interpolation)
   (let ((q (make-quat)))
     (destructuring-bind (qx qy qz qw) (coerce rotation 'list)
       (quat-normalize! (quat-set! q (float qx 1f0) (float qy 1f0) (float qz 1f0) (float qw 1f0))))
     (destructuring-bind (x y z) offset
-      (%make-voxel-key (float time 1f0) (float x 1f0) (float y 1f0) (float z 1f0) q))))
+      (%make-voxel-key (float time 1f0) (float x 1f0) (float y 1f0) (float z 1f0) q interpolation))))
 
-(defstruct (voxel-track (:constructor %make-voxel-track (part keys)))
-  (part "" :type string)
-  (keys #() :type simple-vector))
+(defclass voxel-track ()
+  ((part :initarg :part :reader voxel-track-part :type string)
+   (keys :initarg :keys :reader voxel-track-keys :type simple-vector))
+  (:documentation "Les images clés d'une pièce, triées par temps (une valeur)."))
+
+(defmethod print-object ((track voxel-track) stream)
+  (print-unreadable-object (track stream :type t)
+    (format stream "~s ~d clé~:p" (voxel-track-part track) (length (voxel-track-keys track)))))
+
+(defun %make-voxel-track (part keys)
+  (make-instance 'voxel-track :part part :keys keys))
 
 (defun make-voxel-track (part keys)
   "Piste de la pièce nommée PART : KEYS, des VOXEL-KEY, triées par temps ici
@@ -447,6 +475,9 @@ ROTATION, renvoie le déplacement x y z. Sans allocation."
                     (b (svref keys i))
                     (k (/ (- time (voxel-key-time a)) (- (voxel-key-time b) (voxel-key-time a)))))
                (declare (type single-float k))
+               (case (voxel-key-interpolation a)
+                 (:step (return-from voxel-track-sample (exactly a)))
+                 (:smooth (setf k (* k k (- 3f0 (* 2f0 k))))))
                (quat-slerp! rotation (voxel-key-rotation a) (voxel-key-rotation b) k)
                (values (+ (voxel-key-x a) (* k (- (voxel-key-x b) (voxel-key-x a))))
                        (+ (voxel-key-y a) (* k (- (voxel-key-y b) (voxel-key-y a))))

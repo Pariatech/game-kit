@@ -196,6 +196,19 @@ face entre eux."
     (is (= 0.5f0 (game-kit:voxel-clip-time (wave-clip :loop t) 3.5)) "En boucle : modulo.")
     (is (= 0f0 (game-kit:voxel-clip-time (wave-clip :loop t) 1)))))
 
+(test interpolation-modes
+  (flet ((track (mode)
+           (game-kit:make-voxel-track "bras" (list (game-kit:make-voxel-key 0 :interpolation mode)
+                                                   (game-kit:make-voxel-key 1 :offset '(4 0 0)))))
+         (x-at (track time)
+           (values (game-kit:voxel-track-sample track time (game-kit:make-quat)))))
+    (is (= 1f0 (x-at (track :linear) 0.25f0)))
+    (is (= 0f0 (x-at (track :step) 0.99f0)) "Palier : la valeur de la clé jusqu'à la suivante.")
+    (is (= 4f0 (x-at (track :step) 1f0)))
+    (is (< (abs (- 0.625f0 (x-at (track :smooth) 0.25f0))) 1e-5) "Doux : 4 × smoothstep(0.25).")
+    (is (= 2f0 (x-at (track :smooth) 0.5f0)))
+    (signals error (game-kit:make-voxel-key 0 :interpolation :cubic))))
+
 (test evaluated-pose-moves-animated-parts
   (let* ((model (arm-model))
          (pose (game-kit:make-voxel-pose))
@@ -278,7 +291,8 @@ face entre eux."
             :tracks (list (game-kit:make-voxel-track
                            "tête" (list (game-kit:make-voxel-key 0)
                                         (game-kit:make-voxel-key 0.5 :offset '(0 1 0)
-                                                                     :rotation '(0.5 0 0 0.8660254))
+                                                                     :rotation '(0.5 0 0 0.8660254)
+                                                                     :interpolation :step)
                                         (game-kit:make-voxel-key 1))))))
     model))
 
@@ -308,7 +322,9 @@ face entre eux."
     (let ((clip (game-kit:voxel-model-clip copy "hoche")))
       (is (game-kit:voxel-clip-loop-p clip))
       (is (= 1 (game-kit:voxel-clip-duration clip)))
-      (is (= 3 (length (game-kit:voxel-track-keys (game-kit:voxel-clip-track clip "tête"))))))
+      (is (= 3 (length (game-kit:voxel-track-keys (game-kit:voxel-clip-track clip "tête")))))
+      (is (eq :step (game-kit:voxel-key-interpolation
+                     (aref (game-kit:voxel-track-keys (game-kit:voxel-clip-track clip "tête")) 1)))))
     (is (string= text (model-text copy)) "Relu puis réécrit : le même texte.")))
 
 (test vxl-rejects-bad-files
@@ -326,7 +342,8 @@ face entre eux."
       (is (rejected-p (substitute-string good ":visible nil" ":visible #S(foo)")))
       (is (rejected-p (substitute-string good "(\"tête\"" "(\"pied\"")) "Piste d'une pièce inconnue.")
       (is (rejected-p (substitute-string good ":duration 1.0" ":duration 0")))
-      (is (rejected-p (substitute-string good ":pos (0.0 1.0 0.0)" ":pos (0.0 1.0)"))))))
+      (is (rejected-p (substitute-string good ":pos (0.0 1.0 0.0)" ":pos (0.0 1.0)")))
+      (is (rejected-p (substitute-string good ":interp :step" ":interp :cubic"))))))
 
 (defun substitute-string (text old new)
   (let ((start (search old text)))
