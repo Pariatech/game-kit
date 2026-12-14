@@ -279,7 +279,12 @@ d'origine, chacun tourné vers la normale."
     (game-kit:mat4-from-quat-pivot! m q 1f0 1f0 0f0 5f0 0f0 -1f0)
     (is (points-near-p '(6f0 1f0 -1f0) (point m 1f0 1f0 0f0)))
     (game-kit:mat4-rigid-inverse! inverse m)
-    (is (points-near-p '(2f0 1f0 0f0) (point inverse 6f0 2f0 -1f0)))))
+    (is (points-near-p '(2f0 1f0 0f0) (point inverse 6f0 2f0 -1f0)))
+    ;; Avec une échelle 1/4 (une pièce de finesse 4) : l'inverse la défait.
+    (dotimes (e 12) (setf (aref m e) (* 0.25f0 (aref m e))))
+    (game-kit:mat4-similarity-inverse! inverse m)
+    (is (points-near-p '(8f0 4f0 0f0) (point inverse 6f0 2f0 -1f0)))
+    (is (points-near-p '(4f0 8f0 0f0) (point inverse 5f0 1f0 -1f0)))))
 
 (test quaternions-do-not-allocate
   (let ((a (game-kit:make-quat)) (b (game-kit:make-quat)) (out (game-kit:make-quat))

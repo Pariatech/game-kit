@@ -299,3 +299,21 @@ transposée de la rotation et translation ramenée. OUT doit être distinct de M
             (- (+ (* (aref out r) tx) (* (aref out (+ 4 r)) ty) (* (aref out (+ 8 r)) tz))))))
   (setf (m@ out 3 0) 0f0 (m@ out 3 1) 0f0 (m@ out 3 2) 0f0 (m@ out 3 3) 1f0)
   out)
+
+(declaim (ftype (function (mat4 mat4) mat4) mat4-similarity-inverse!))
+(defun mat4-similarity-inverse! (out m)
+  "OUT = inverse de M, une rotation et une échelle uniforme suivies d'une
+translation (la pose des voxels d'une pièce fine) : transposée divisée par le
+carré de l'échelle, translation ramenée. OUT doit être distinct de M."
+  (declare (optimize speed (safety 0)) (type mat4 out m))
+  (let ((k (/ 1f0 (max 1f-30 (+ (* (aref m 0) (aref m 0)) (* (aref m 1) (aref m 1))
+                                (* (aref m 2) (aref m 2)))))))
+    (dotimes (r 3)
+      (dotimes (c 3)
+        (setf (aref out (+ (* 4 c) r)) (* k (aref m (+ (* 4 r) c)))))))
+  (let ((tx (m@ m 0 3)) (ty (m@ m 1 3)) (tz (m@ m 2 3)))
+    (dotimes (r 3)
+      (setf (aref out (+ 12 r))
+            (- (+ (* (aref out r) tx) (* (aref out (+ 4 r)) ty) (* (aref out (+ 8 r)) tz))))))
+  (setf (m@ out 3 0) 0f0 (m@ out 3 1) 0f0 (m@ out 3 2) 0f0 (m@ out 3 3) 1f0)
+  out)

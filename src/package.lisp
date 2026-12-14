@@ -48,7 +48,7 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:mat4 #:make-mat4 #:mat4-identity! #:mat4-mul! #:mat4-perspective!
    #:mat4-look-at! #:mat4-translation! #:mat4-rotation-y! #:mat4-transform-point
    #:vec3-dot #:vec3-cross #:vec3-length #:vec3-normalize #:yaw-pitch-forward
-   #:mat4-rotation-x! #:mat4-rotation-z! #:mat4-rigid-inverse! #:mat4-from-quat-pivot!
+   #:mat4-rotation-x! #:mat4-rotation-z! #:mat4-rigid-inverse! #:mat4-similarity-inverse! #:mat4-from-quat-pivot!
    #:quat #:make-quat #:quat-set! #:quat-identity! #:quat-normalize!
    #:quat-from-axis-angle! #:quat-mul! #:quat-slerp! #:quat-rotate
    ;; Rendu 3D (render3d.lisp)

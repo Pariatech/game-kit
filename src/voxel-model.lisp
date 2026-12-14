@@ -526,7 +526,7 @@ modèle. Celui des enfants, du pivot et des clés.")
 (defun voxel-pose-ensure (pose model)
   "Une matrice par pièce de MODEL (n'alloue que si leur nombre a changé)."
   (let ((count (voxel-model-part-count model)))
-    (unless (= count (length (voxel-pose-matrices pose)))
+    (unless (= count (length (voxel-pose-matrices pose)) (length (voxel-pose-frames pose)))
       (let ((matrices (make-array count))
             (frames (make-array count)))
         (dotimes (i count)
