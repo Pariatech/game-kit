@@ -22,7 +22,7 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:call-in-main-thread #:run-pending-jobs #:*jobs* #:*drawing-jobs*
    #:job-error #:job-error-message #:job-error-backtrace
    ;; Saisie (input.lisp)
-   #:key-down-p #:key-pressed-p #:next-char #:simulate-text #:*simulated-keys*
+   #:key-down-p #:key-pressed-p #:next-char #:*game-text-input* #:simulate-text #:*simulated-keys*
    #:mouse-x #:mouse-y #:mouse-button-down-p #:mouse-button-pressed-p
    #:mouse-button-released-p #:mouse-wheel-move #:*simulated-mouse*
    #:*simulated-buttons* #:*simulated-wheel*

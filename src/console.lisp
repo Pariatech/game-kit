@@ -124,7 +124,8 @@ Les messages retirés sont considérés comme reçus par Claude."
     (dolist (id (sb-concurrency:receive-pending-messages *console-delivered*))
       (when (member id (console-pending console) :test #'equal)
         (pushnew id (console-delivered console) :test #'equal)))
-    (loop for char = (next-char)
+    ;; Console fermée et champ de texte du jeu actif : les caractères sont au jeu.
+    (loop for char = (and (or (console-open-p console) (not *game-text-input*)) (next-char))
           while char
           do (cond ((char= char *console-toggle-char*)
                     (if (console-open-p console) (console-close console) (console-open console)))

@@ -72,3 +72,14 @@ appels avant la mise à jour s'additionnent."
       (game-kit::advance-simulated-input)
       (is (= 0 (game-kit:mouse-delta-x)))
       (is (= 0 (game-kit:mouse-delta-y))))))
+
+(test closed-console-leaves-text-to-the-game
+  "Champ de texte du jeu actif (*GAME-TEXT-INPUT*), console fermée : la console
+ne lit rien, la touche d'ouverture comprise ; le jeu reçoit les caractères."
+  (let ((game-kit::*simulated-chars* (sb-concurrency:make-queue))
+        (game-kit::*console* (make-instance 'game-kit::console-state))
+        (game-kit:*game-text-input* t))
+    (game-kit:simulate-text "a`b")
+    (game-kit::console-update)
+    (is (not (game-kit::console-open-p game-kit::*console*)))
+    (is (equal '(#\a #\` #\b) (loop repeat 3 collect (game-kit:next-char))))))

@@ -132,6 +132,10 @@
   (loop for char across text
         do (sb-concurrency:enqueue char *simulated-chars*)))
 
+(defvar *game-text-input* nil
+  "Vrai quand le jeu a un champ de texte actif : la console fermée lui laisse
+alors les caractères (NEXT-CHAR), sans même guetter sa touche d'ouverture.")
+
 (defun next-char ()
   "Renvoie le prochain caractère saisi, ou NIL. À appeler une fois par
 caractère, jusqu'à NIL, à chaque image."
