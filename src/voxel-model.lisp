@@ -195,8 +195,10 @@ touchés. Erreur hors de la pièce."
 
 (defclass voxel-model ()
   ((palette :initform (default-voxel-palette) :accessor voxel-model-palette :type voxel-palette)
-   (parts :initform (make-array 4 :adjustable t :fill-pointer 0) :reader voxel-model-parts))
-  (:documentation "Une palette et des pièces, les parents avant leurs enfants."))
+   (parts :initform (make-array 4 :adjustable t :fill-pointer 0) :reader voxel-model-parts)
+   (clips :initform (make-array 0 :adjustable t :fill-pointer 0) :reader voxel-model-clips
+          :documentation "Les clips d'animation (VOXEL-CLIP), noms uniques."))
+  (:documentation "Une palette, des pièces (les parents avant leurs enfants) et des clips."))
 
 (defun make-voxel-model ()
   (make-instance 'voxel-model))
@@ -338,12 +340,138 @@ N'alloue pas."
                                                       (* r dl) (* g dl) (* b dl)))))))))))))))
     faces))
 
+;;; Animation : clips d'images clés
+;;;
+;;; Un clip a un nom, une durée en secondes, une boucle, et des pistes : une
+;;; par pièce animée, nommée comme la pièce. Une image clé donne, à son temps,
+;;; la rotation de la pièce autour de son pivot (elle remplace la rotation de
+;;; repos) et un déplacement ajouté à son décalage de repos. Entre deux images
+;;; clés : interpolation linéaire du déplacement, sphérique de la rotation ;
+;;; avant la première et après la dernière, leur valeur. Une pièce sans piste
+;;; reste au repos.
+;;;
+;;; Clips, pistes et images clés se traitent comme des valeurs : pour changer un
+;;; clip, en construire un autre (COPY-VOXEL-CLIP) ; un éditeur peut alors garder
+;;; les anciens pour annuler.
+
+(defstruct (voxel-key (:constructor %make-voxel-key (time x y z rotation)))
+  (time 0f0 :type single-float)
+  (x 0f0 :type single-float) (y 0f0 :type single-float) (z 0f0 :type single-float)
+  (rotation (make-quat) :type quat))
+
+(defun make-voxel-key (time &key (offset '(0 0 0)) (rotation '(0 0 0 1)))
+  "Image clé au temps TIME (secondes) : OFFSET, déplacement (x y z) ajouté au
+décalage de repos ; ROTATION, quaternion (x y z w) autour du pivot."
+  (let ((q (make-quat)))
+    (destructuring-bind (qx qy qz qw) (coerce rotation 'list)
+      (quat-normalize! (quat-set! q (float qx 1f0) (float qy 1f0) (float qz 1f0) (float qw 1f0))))
+    (destructuring-bind (x y z) offset
+      (%make-voxel-key (float time 1f0) (float x 1f0) (float y 1f0) (float z 1f0) q))))
+
+(defstruct (voxel-track (:constructor %make-voxel-track (part keys)))
+  (part "" :type string)
+  (keys #() :type simple-vector))
+
+(defun make-voxel-track (part keys)
+  "Piste de la pièce nommée PART : KEYS, des VOXEL-KEY, triées par temps ici
+(une seule par temps : la dernière donnée l'emporte)."
+  (let ((sorted (stable-sort (copy-list (coerce keys 'list)) #'< :key #'voxel-key-time)))
+    (%make-voxel-track part
+                       (coerce (loop for (key . rest) on sorted
+                                     unless (and rest (= (voxel-key-time key) (voxel-key-time (first rest))))
+                                       collect key)
+                               'simple-vector))))
+
+(defclass voxel-clip ()
+  ((name :initarg :name :reader voxel-clip-name :type string)
+   (duration :initarg :duration :reader voxel-clip-duration :type single-float
+             :documentation "Durée en secondes (> 0).")
+   (loop :initarg :loop :initform nil :reader voxel-clip-loop-p)
+   (tracks :initarg :tracks :initform #() :reader voxel-clip-tracks :type simple-vector
+           :documentation "VOXEL-TRACK, une par pièce au plus."))
+  (:documentation "Un clip d'animation : une valeur, à remplacer pour la changer."))
+
+(defmethod print-object ((clip voxel-clip) stream)
+  (print-unreadable-object (clip stream :type t)
+    (format stream "~s ~,2fs~:[~; boucle~] ~d piste~:p" (voxel-clip-name clip) (voxel-clip-duration clip)
+            (voxel-clip-loop-p clip) (length (voxel-clip-tracks clip)))))
+
+(defun make-voxel-clip (name duration &key loop tracks)
+  "Clip NAME de DURATION secondes ; TRACKS : des VOXEL-TRACK (sans doublon de pièce)."
+  (assert (plusp duration) () "Durée de clip ~a : elle doit être positive." duration)
+  (let ((tracks (coerce tracks 'list)))
+    (assert (= (length tracks) (length (remove-duplicates tracks :key #'voxel-track-part :test #'string=)))
+            () "Deux pistes pour la même pièce dans ~s." name)
+    (make-instance 'voxel-clip :name name :duration (float duration 1f0) :loop (and loop t)
+                               :tracks (coerce (remove-if (lambda (track) (zerop (length (voxel-track-keys track))))
+                                                          tracks)
+                                               'simple-vector))))
+
+(defun copy-voxel-clip (clip &key (name (voxel-clip-name clip)) (duration (voxel-clip-duration clip))
+                                  (loop (voxel-clip-loop-p clip)) (tracks (voxel-clip-tracks clip)))
+  "Un nouveau clip comme CLIP, aux valeurs données près."
+  (make-voxel-clip name duration :loop loop :tracks tracks))
+
+(defun voxel-clip-track (clip part-name)
+  "La piste de la pièce PART-NAME dans CLIP, ou NIL. Sans allocation."
+  (find part-name (voxel-clip-tracks clip) :key #'voxel-track-part :test #'string=))
+
+(defun voxel-clip-time (clip time)
+  "TIME ramené dans le clip : modulo la durée s'il boucle, sinon borné."
+  (let ((duration (voxel-clip-duration clip))
+        (time (float time 1f0)))
+    (declare (type single-float duration time))
+    (if (voxel-clip-loop-p clip)
+        (let ((wrapped (mod time duration)))
+          (if (= wrapped duration) 0f0 wrapped))
+        (max 0f0 (min duration time)))))
+
+(defun voxel-track-sample (track time rotation)
+  "Valeur de TRACK au temps TIME : écrit la rotation dans le quaternion
+ROTATION, renvoie le déplacement x y z. Sans allocation."
+  (declare (type quat rotation) (type single-float time))
+  (let* ((keys (voxel-track-keys track))
+         (count (length keys))
+         (first (svref keys 0))
+         (last (svref keys (1- count))))
+    (flet ((exactly (key)
+             (replace rotation (voxel-key-rotation key))
+             (values (voxel-key-x key) (voxel-key-y key) (voxel-key-z key))))
+      (cond ((<= time (voxel-key-time first)) (exactly first))
+            ((>= time (voxel-key-time last)) (exactly last))
+            (t
+             (let* ((i (loop for i from 1 below count
+                             when (> (voxel-key-time (svref keys i)) time) return i
+                             finally (return (1- count))))
+                    (a (svref keys (1- i)))
+                    (b (svref keys i))
+                    (k (/ (- time (voxel-key-time a)) (- (voxel-key-time b) (voxel-key-time a)))))
+               (declare (type single-float k))
+               (quat-slerp! rotation (voxel-key-rotation a) (voxel-key-rotation b) k)
+               (values (+ (voxel-key-x a) (* k (- (voxel-key-x b) (voxel-key-x a))))
+                       (+ (voxel-key-y a) (* k (- (voxel-key-y b) (voxel-key-y a))))
+                       (+ (voxel-key-z a) (* k (- (voxel-key-z b) (voxel-key-z a)))))))))))
+
+(defun voxel-model-clip (model designator)
+  "Le clip d'index ou de nom DESIGNATOR, ou NIL."
+  (let ((clips (voxel-model-clips model)))
+    (etypecase designator
+      (integer (when (< -1 designator (length clips)) (aref clips designator)))
+      (string (find designator clips :key #'voxel-clip-name :test #'string=)))))
+
+(defun voxel-model-add-clip (model clip)
+  "Ajoute CLIP au modèle ; renvoie son index. Erreur si le nom est pris."
+  (when (voxel-model-clip model (voxel-clip-name clip))
+    (error "Il y a déjà un clip ~s." (voxel-clip-name clip)))
+  (vector-push-extend clip (voxel-model-clips model)))
+
 ;;; Pose : matrice de chaque pièce dans le repère du modèle
 
 (defclass voxel-pose ()
   ((matrices :initform (make-array 0) :accessor voxel-pose-matrices :type simple-vector
              :documentation "Une mat4 par pièce : repère de la pièce → repère du modèle.")
-   (local :initform (make-mat4) :reader voxel-pose-local))
+   (local :initform (make-mat4) :reader voxel-pose-local)
+   (rotation :initform (make-quat) :reader voxel-pose-rotation))
   (:documentation "Matrices des pièces d'un modèle, préallouées."))
 
 (defun make-voxel-pose ()
@@ -361,26 +489,41 @@ N'alloue pas."
 (defun voxel-pose-matrix (pose index)
   (aref (voxel-pose-matrices pose) index))
 
-(defun voxel-pose-rest! (pose model)
-  "Pose de repos : chaque pièce tournée autour de son pivot par sa rotation de
-repos, décalée de son OFFSET, dans le repère de son parent. Renvoie POSE."
+(defun voxel-pose-evaluate! (pose model clip time)
+  "Pose de MODEL au temps TIME (secondes) de CLIP : chaque pièce animée prend
+la rotation et le déplacement de sa piste, les autres restent au repos ; CLIP
+NIL : la pose de repos. Le temps boucle ou est borné (VOXEL-CLIP-TIME). Sans
+allocation (sauf si le nombre de pièces a changé). Renvoie POSE."
   (voxel-pose-ensure pose model)
   (let ((parts (voxel-model-parts model))
         (matrices (voxel-pose-matrices pose))
-        (local (voxel-pose-local pose)))
+        (local (voxel-pose-local pose))
+        (rotation (voxel-pose-rotation pose))
+        (time (if clip (voxel-clip-time clip time) 0f0)))
     (dotimes (i (length parts))
       (let* ((part (aref parts i))
              (parent (voxel-part-parent part))
-             (out (aref matrices i)))
-        (mat4-from-quat-pivot! (if (minusp parent) out local)
-                               (voxel-part-rotation part)
-                               (voxel-part-pivot-x part) (voxel-part-pivot-y part)
-                               (voxel-part-pivot-z part)
-                               (voxel-part-offset-x part) (voxel-part-offset-y part)
-                               (voxel-part-offset-z part))
+             (out (aref matrices i))
+             (track (and clip (voxel-clip-track clip (voxel-part-name part)))))
+        (multiple-value-bind (dx dy dz)
+            (if track
+                (voxel-track-sample track time rotation)
+                (progn (replace rotation (voxel-part-rotation part))
+                       (values 0f0 0f0 0f0)))
+          (mat4-from-quat-pivot! (if (minusp parent) out local)
+                                 rotation
+                                 (voxel-part-pivot-x part) (voxel-part-pivot-y part)
+                                 (voxel-part-pivot-z part)
+                                 (+ (voxel-part-offset-x part) dx) (+ (voxel-part-offset-y part) dy)
+                                 (+ (voxel-part-offset-z part) dz)))
         (unless (minusp parent)
           (mat4-mul! out (aref matrices parent) local)))))
   pose)
+
+(defun voxel-pose-rest! (pose model)
+  "Pose de repos : chaque pièce tournée autour de son pivot par sa rotation de
+repos, décalée de son OFFSET, dans le repère de son parent. Renvoie POSE."
+  (voxel-pose-evaluate! pose model nil 0f0))
 
 (defun voxel-model-bounds (model pose)
   "Boîte englobante des pièces visibles (leurs boîtes entières, pleines ou non)

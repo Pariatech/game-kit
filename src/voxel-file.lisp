@@ -9,7 +9,9 @@
 ;;;           :visible t
 ;;;           :voxels ((y z (x0 count index) ...) ...))  ; suites par rangée ; rangées vides omises
 ;;;          (:name "tete" :parent "corps" ...))
-;;;  :clips ())
+;;;  :clips ((:name "marche" :duration 1.0 :loop t
+;;;           :tracks (("bras" (0.0 :pos (0.0 0.0 0.0) :rot (0.0 0.0 0.0 1.0))   ; temps, déplacement,
+;;;                            (0.5 :pos (0.0 1.0 0.0) :rot (0.38 0.0 0.0 0.92))))))  ; rotation
 ;;;
 ;;; Les noms de pièces sont uniques ; un parent est nommé et le précède. La
 ;;; lecture est sûre : pas d'évaluation (#.), pas de #S, #P ni #+, symboles lus
@@ -45,6 +47,19 @@
               (setf first-row nil))))))
     (format stream "))")))
 
+(defun write-voxel-clip (clip stream first)
+  (format stream "~:[~%  ~;~](:name ~s :duration ~f :loop ~:[nil~;t~]~%   :tracks ("
+          first (voxel-clip-name clip) (voxel-clip-duration clip) (voxel-clip-loop-p clip))
+  (loop for track across (voxel-clip-tracks clip)
+        for first-track = t then nil
+        do (format stream "~:[~%    ~;~](~s" first-track (voxel-track-part track))
+           (loop for key across (voxel-track-keys track)
+                 do (format stream "~%     (~f :pos (~f ~f ~f) :rot (~{~f~^ ~}))"
+                            (voxel-key-time key) (voxel-key-x key) (voxel-key-y key) (voxel-key-z key)
+                            (coerce (voxel-key-rotation key) 'list)))
+           (format stream ")"))
+  (format stream "))"))
+
 (defun write-voxel-model (model destination)
   "Écrit MODEL au format .vxl dans DESTINATION : un flux, ou un chemin (le
 fichier est remplacé). Erreur si deux pièces ont le même nom."
@@ -68,7 +83,11 @@ fichier est remplacé). Erreur si deux pièces ont le même nom."
                        do (write-voxel-part part (unless (minusp parent)
                                                    (voxel-part-name (aref parts parent)))
                                             stream))
-                 (format stream ")~% :clips ())~%")))))
+                 (format stream ")~% :clips (")
+                 (loop for clip across (voxel-model-clips model)
+                       for first = t then nil
+                       do (write-voxel-clip clip stream first))
+                 (format stream "))~%")))))
       (if (streamp destination)
           (emit destination)
           (with-open-file (stream destination :direction :output :if-exists :supersede
@@ -164,6 +183,47 @@ l'ordre. Renvoie la pièce et l'index de son parent (-1 pour une racine)."
                       do (setf (voxel-part-voxel part x y z) index)))))))
       (values part parent-index))))
 
+(defun parse-voxel-clip (form part-names previous-names)
+  "Un clip depuis sa forme ; ses pistes doivent nommer des pièces de PART-NAMES."
+  (unless (and (listp form) (evenp (length form)))
+    (voxel-file-error "clip mal formé."))
+  (let ((name (plist-value form :name))
+        (duration (plist-value form :duration))
+        (tracks (plist-value form :tracks)))
+    (unless (stringp name) (voxel-file-error "nom de clip manquant."))
+    (when (member name previous-names :test #'string=)
+      (voxel-file-error "deux clips nommés ~s." name))
+    (unless (and (realp duration) (plusp duration))
+      (voxel-file-error "durée du clip ~s invalide : ~s." name duration))
+    (unless (listp tracks) (voxel-file-error "pistes du clip ~s mal formées." name))
+    (make-voxel-clip
+     name duration
+     :loop (plist-value form :loop)
+     :tracks (loop for track in tracks
+                   collect (progn
+                             (unless (and (consp track) (stringp (first track)) (listp (rest track)))
+                               (voxel-file-error "piste du clip ~s mal formée : ~s." name track))
+                             (unless (member (first track) part-names :test #'string=)
+                               (voxel-file-error "piste du clip ~s pour une pièce inconnue : ~s."
+                                                 name (first track)))
+                             (when (> (count (first track) tracks :key #'first :test #'equal) 1)
+                               (voxel-file-error "deux pistes pour ~s dans le clip ~s." (first track) name))
+                             (make-voxel-track
+                              (first track)
+                              (loop for key in (rest track)
+                                    collect (progn
+                                              (unless (and (consp key) (realp (first key))
+                                                           (<= 0 (first key)) (evenp (length (rest key))))
+                                                (voxel-file-error "image clé mal formée dans ~s : ~s." name key))
+                                              (let ((rot (or (plist-value (rest key) :rot) '(0 0 0 1))))
+                                                (unless (and (listp rot) (= 4 (length rot)) (every #'realp rot))
+                                                  (voxel-file-error "rotation invalide dans ~s : ~s." name rot))
+                                                (make-voxel-key (first key)
+                                                                :offset (real-triple (or (plist-value (rest key) :pos)
+                                                                                         '(0 0 0))
+                                                                                     "pos")
+                                                                :rotation rot))))))))))
+
 (defun parse-voxel-model (form)
   "Un modèle depuis la forme lue d'un fichier .vxl, validée."
   (unless (and (consp form) (eq (first form) :voxelite))
@@ -182,7 +242,14 @@ l'ordre. Renvoie la pièce et l'index de son parent (-1 pour une racine)."
       (dolist (part-form (plist-value plist :parts))
         (multiple-value-bind (part parent) (parse-voxel-part part-form (reverse names))
           (voxel-model-add-part model part (unless (minusp parent) parent))
-          (push (voxel-part-name part) names))))
+          (push (voxel-part-name part) names)))
+      (let ((clip-names '())
+            (clips (plist-value plist :clips)))
+        (unless (listp clips) (voxel-file-error "clips mal formés."))
+        (dolist (clip-form clips)
+          (let ((clip (parse-voxel-clip clip-form names clip-names)))
+            (voxel-model-add-clip model clip)
+            (push (voxel-clip-name clip) clip-names)))))
     model))
 
 (defun read-voxel-model (source)

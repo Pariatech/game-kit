@@ -125,7 +125,13 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:voxel-model-part-count #:voxel-model-part #:voxel-model-part-index
    #:voxel-model-add-part #:voxel-model-mark-all-dirty
    #:*voxel-ao-levels* #:voxel-part-build-chunk
+   #:voxel-key #:make-voxel-key #:voxel-key-time #:voxel-key-x #:voxel-key-y #:voxel-key-z
+   #:voxel-key-rotation #:voxel-track #:make-voxel-track #:voxel-track-part #:voxel-track-keys
+   #:voxel-clip #:make-voxel-clip #:copy-voxel-clip #:voxel-clip-name #:voxel-clip-duration
+   #:voxel-clip-loop-p #:voxel-clip-tracks #:voxel-clip-track #:voxel-clip-time #:voxel-track-sample
+   #:voxel-model-clips #:voxel-model-clip #:voxel-model-add-clip
    #:voxel-pose #:make-voxel-pose #:voxel-pose-ensure #:voxel-pose-matrix #:voxel-pose-rest!
+   #:voxel-pose-evaluate!
    #:voxel-model-bounds
    #:voxel-renderer #:make-voxel-renderer #:unload-voxel-renderer #:voxel-renderer-sync
    #:draw-voxel-model #:draw-voxel-part #:voxel-part-raycast

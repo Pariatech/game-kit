@@ -371,7 +371,8 @@ File de requêtes d'A* : chaque demandeur (un entier) dépose sa requête, trait
 - **Occlusion ambiante par sommet**, dans une pièce (pas d'une pièce à l'autre : elles bougent) ; niveaux dans `*voxel-ao-levels*`.
 - `voxel-part-build-chunk` remplit un constructeur sans GPU (testé), sans allocation ; `voxel-model-bounds` donne la boîte du modèle selon une pose.
 - **Rayon :** `voxel-part-raycast part ox oy oz dx dy dz max` (repère de la pièce ; DDA sans allocation) → touché ? distance x y z nx ny nz (face d'entrée). Pour viser un modèle, ramener le rayon dans la pièce avec `mat4-rigid-inverse!` de sa matrice de pose.
-- **Fichiers `.vxl`** (`voxel-file.lisp`) : `(read-voxel-model "models/robot.vxl")`, `(write-voxel-model model path-ou-flux)`. S-expressions lisibles (palette, pièces nommées, voxels en suites par rangée), comparables dans git. Lecture sûre : pas d'évaluation (`#.`), ni `#S`, `#P`, `#+` ; symboles dans un package jetable ; tout est validé (tailles, index, parents) avant de construire le modèle.
+- **Animation :** un clip (`make-voxel-clip name secondes :loop t :tracks …`) a une piste par pièce animée (`make-voxel-track "bras" keys`, par nom de pièce) ; une image clé (`make-voxel-key temps :offset '(dx dy dz) :rotation '(x y z w)`) donne la rotation de la pièce autour de son pivot (elle remplace la rotation de repos) et un déplacement ajouté au décalage de repos. Entre deux clés : linéaire pour le déplacement, sphérique pour la rotation ; une pièce sans piste reste au repos. `(voxel-model-add-clip model clip)`, `(voxel-model-clip model "marche")`, puis à chaque image `(voxel-pose-evaluate! pose model clip temps)` (sans allocation ; le temps boucle ou est borné, `voxel-clip-time` ; clip NIL : le repos). Clips, pistes et clés sont des valeurs : `copy-voxel-clip` pour en faire un autre.
+- **Fichiers `.vxl`** (`voxel-file.lisp`) : `(read-voxel-model "models/robot.vxl")`, `(write-voxel-model model path-ou-flux)`. S-expressions lisibles (palette, pièces nommées, voxels en suites par rangée), comparables dans git. Lecture sûre : pas d'évaluation (`#.`), ni `#S`, `#P`, `#+` ; symboles dans un package jetable ; tout est validé (tailles, index, parents, pistes des clips) avant de construire le modèle. Les clips sont écrits sous `:clips`.
 
 ## Règles du jeu hôte
 
@@ -403,7 +404,7 @@ Les suites couvrent :
 - le texte sans allocation ;
 - la souris simulée ;
 - les maths 3D, les quaternions, la caméra en orbite et le constructeur de maillage (sans allocation) ;
-- les modèles en voxels : faces cachées, occlusion ambiante, chunks, pose, rayon (sans allocation), format `.vxl` (aller-retour, fichiers refusés).
+- les modèles en voxels : faces cachées, occlusion ambiante, chunks, pose, animation (interpolation, pose sans allocation), rayon (sans allocation), format `.vxl` (aller-retour avec clips, fichiers refusés).
 
 Tout tourne sans fenêtre.
 

@@ -159,6 +159,66 @@ face entre eux."
         (setf (game-kit:voxel-part-voxel part 3 3 3) (if (evenp i) 0 20)))
       (is (< (- (sb-ext:get-bytes-consed) before) 131072)))))
 
+;;; Animation
+
+(defun arm-model ()
+  (let ((model (game-kit:make-voxel-model)))
+    (game-kit:voxel-model-add-part model (game-kit:make-voxel-part "corps" 4 6 2 :offset '(10 0 0)))
+    (game-kit:voxel-model-add-part model (game-kit:make-voxel-part "bras" 1 4 1 :pivot '(0.5 4 0.5)
+                                                                                 :offset '(4 1 0))
+                                   "corps")
+    model))
+
+(defun wave-clip (&key loop)
+  ;; Le bras se lève de 90° vers l'avant à 0.5 s et monte d'une case, puis redescend.
+  (game-kit:make-voxel-clip
+   "salut" 1 :loop loop
+   :tracks (list (game-kit:make-voxel-track
+                  "bras" (list (game-kit:make-voxel-key 1)
+                               (game-kit:make-voxel-key 0.5 :offset '(0 2 0)
+                                                            :rotation (list (- (sin (/ pi 4))) 0 0 (cos (/ pi 4))))
+                               (game-kit:make-voxel-key 0))))))
+
+(test tracks-sort-keys-and-interpolate
+  (let* ((clip (wave-clip))
+         (track (game-kit:voxel-clip-track clip "bras"))
+         (q (game-kit:make-quat)))
+    (is (equal '(0f0 0.5f0 1f0) (map 'list #'game-kit:voxel-key-time (game-kit:voxel-track-keys track))))
+    (is (null (game-kit:voxel-clip-track clip "corps")))
+    (is (points-near-p '(0f0 1f0 0f0)
+                       (multiple-value-list (game-kit:voxel-track-sample track 0.25f0 q)))
+        "Déplacement interpolé.")
+    ;; À mi-chemin : 45° autour de -X.
+    (is (points-near-p (list (- (sin (/ +half-pi+ 4))) 0f0 0f0) (subseq (coerce q 'list) 0 3)))
+    (game-kit:voxel-track-sample track 2f0 q)
+    (is (points-near-p '(0f0 0f0 0f0) (subseq (coerce q 'list) 0 3)) "Après la fin : la dernière clé.")
+    (is (= 1f0 (game-kit:voxel-clip-time clip 3.5)) "Sans boucle : borné.")
+    (is (= 0.5f0 (game-kit:voxel-clip-time (wave-clip :loop t) 3.5)) "En boucle : modulo.")
+    (is (= 0f0 (game-kit:voxel-clip-time (wave-clip :loop t) 1)))))
+
+(test evaluated-pose-moves-animated-parts
+  (let* ((model (arm-model))
+         (pose (game-kit:make-voxel-pose))
+         (clip (wave-clip)))
+    (game-kit:voxel-pose-evaluate! pose model clip 0.5)
+    ;; Le pivot monte de 2, le bas du bras passe devant.
+    (is (points-near-p '(14.5f0 7f0 0.5f0) (point (game-kit:voxel-pose-matrix pose 1) 0.5f0 4f0 0.5f0)))
+    (is (points-near-p '(14.5f0 7f0 4.5f0) (point (game-kit:voxel-pose-matrix pose 1) 0.5f0 0f0 0.5f0)))
+    (is (points-near-p '(10f0 0f0 0f0) (point (game-kit:voxel-pose-matrix pose 0) 0f0 0f0 0f0))
+        "Le corps, sans piste, reste au repos.")
+    (game-kit:voxel-pose-evaluate! pose model nil 0.5)
+    (is (points-near-p '(14f0 1f0 0f0) (point (game-kit:voxel-pose-matrix pose 1) 0f0 0f0 0f0)) "NIL : repos.")
+    (let ((before (sb-ext:get-bytes-consed)))
+      (dotimes (i 1000)
+        (game-kit:voxel-pose-evaluate! pose model clip (* i 0.001f0)))
+      (is (< (- (sb-ext:get-bytes-consed) before) 65536) "Sans allocation."))
+    (signals error (game-kit:make-voxel-clip "x" 0))
+    (game-kit:voxel-model-add-clip model clip)
+    (is (eq clip (game-kit:voxel-model-clip model "salut")))
+    (is (eq clip (game-kit:voxel-model-clip model 0)))
+    (signals error (game-kit:voxel-model-add-clip model (game-kit:copy-voxel-clip clip)))
+    (is (string= "x" (game-kit:voxel-clip-name (game-kit:copy-voxel-clip clip :name "x"))))))
+
 ;;; Rayon
 
 (test raycast-finds-the-first-voxel
@@ -212,6 +272,14 @@ face entre eux."
     (setf (game-kit:voxel-part-visible-p head) nil)
     (game-kit:voxel-model-add-part model body)
     (game-kit:voxel-model-add-part model head "corps")
+    (game-kit:voxel-model-add-clip
+     model (game-kit:make-voxel-clip
+            "hoche" 1 :loop t
+            :tracks (list (game-kit:make-voxel-track
+                           "tête" (list (game-kit:make-voxel-key 0)
+                                        (game-kit:make-voxel-key 0.5 :offset '(0 1 0)
+                                                                     :rotation '(0.5 0 0 0.8660254))
+                                        (game-kit:make-voxel-key 1))))))
     model))
 
 (defun model-text (model)
@@ -237,6 +305,10 @@ face entre eux."
              (is (eq (game-kit:voxel-part-visible-p a) (game-kit:voxel-part-visible-p b)))
              (is (= (game-kit:voxel-part-pivot-x a) (game-kit:voxel-part-pivot-x b)))
              (is (= (game-kit:voxel-part-offset-y a) (game-kit:voxel-part-offset-y b))))
+    (let ((clip (game-kit:voxel-model-clip copy "hoche")))
+      (is (game-kit:voxel-clip-loop-p clip))
+      (is (= 1 (game-kit:voxel-clip-duration clip)))
+      (is (= 3 (length (game-kit:voxel-track-keys (game-kit:voxel-clip-track clip "tête"))))))
     (is (string= text (model-text copy)) "Relu puis réécrit : le même texte.")))
 
 (test vxl-rejects-bad-files
@@ -251,7 +323,10 @@ face entre eux."
       (is (rejected-p (substitute-string good ":parent \"corps\"" ":parent \"bras\"")))
       (is (rejected-p (substitute-string good ":size (5 3 2)" ":size (500 3 2)")))
       (is (rejected-p (substitute-string good "#xFF123456" "#.(error \"x\")")) "Pas d'évaluation.")
-      (is (rejected-p (substitute-string good ":visible nil" ":visible #S(foo)"))))))
+      (is (rejected-p (substitute-string good ":visible nil" ":visible #S(foo)")))
+      (is (rejected-p (substitute-string good "(\"tête\"" "(\"pied\"")) "Piste d'une pièce inconnue.")
+      (is (rejected-p (substitute-string good ":duration 1.0" ":duration 0")))
+      (is (rejected-p (substitute-string good ":pos (0.0 1.0 0.0)" ":pos (0.0 1.0)"))))))
 
 (defun substitute-string (text old new)
   (let ((start (search old text)))
