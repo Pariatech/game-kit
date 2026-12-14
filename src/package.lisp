@@ -54,12 +54,13 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    ;; Rendu 3D (render3d.lisp)
    #:with-array-pointer
    #:mesh-builder #:make-mesh-builder #:builder-reset #:builder-quad #:builder-face
-   #:builder-quad-colors
+   #:builder-quad-colors #:builder-vertex #:builder-triangle
    #:builder-vertex-count #:builder-index-count #:builder-quad-capacity
    #:mesh #:load-mesh #:update-mesh #:unload-mesh #:mesh-index-count
    #:load-texture-rgba #:unload-texture-id
    #:render-target #:ensure-render-target #:release-render-target #:render-target-size
    #:target-width #:target-height #:*render-height* #:window-pixel-size
+   #:read-render-target-rgba
    #:begin-3d #:end-3d #:set-depth-test #:blit-render-target #:draw-screen-sprite
    #:camera3d #:camera-x #:camera-y #:camera-z #:camera-yaw #:camera-pitch
    #:camera-fov #:camera-near #:camera-far #:camera-update #:camera-right
@@ -136,4 +137,21 @@ scènes, horloge à pas fixe, générateur à graine. Voir README.md.")
    #:voxel-renderer #:make-voxel-renderer #:unload-voxel-renderer #:voxel-renderer-sync
    #:draw-voxel-model #:draw-voxel-part #:voxel-part-raycast
    ;; Format .vxl (voxel-file.lisp)
-   #:+voxel-file-version+ #:write-voxel-model #:read-voxel-model #:parse-voxel-model))
+   #:+voxel-file-version+ #:write-voxel-model #:read-voxel-model #:parse-voxel-model
+   ;; glTF (gltf.lisp)
+   #:read-gltf #:gltf-error #:decode-base64
+   #:gltf-scene #:gltf-scene-nodes #:gltf-scene-order #:gltf-scene-meshes #:gltf-scene-materials
+   #:gltf-scene-images #:gltf-scene-animations #:gltf-scene-node #:gltf-scene-animation
+   #:gltf-animation-names #:gltf-scene-bounds
+   #:gltf-node #:gltf-node-name #:gltf-node-parent #:gltf-node-children #:gltf-node-mesh
+   #:gltf-node-translation #:gltf-node-rotation #:gltf-node-scale
+   #:gltf-primitive #:gltf-primitive-positions #:gltf-primitive-normals #:gltf-primitive-uvs
+   #:gltf-primitive-colors #:gltf-primitive-indices #:gltf-primitive-material
+   #:gltf-primitive-vertex-count
+   #:gltf-material #:gltf-material-name #:gltf-material-color #:gltf-material-image
+   #:gltf-image #:gltf-image-octets #:gltf-image-width #:gltf-image-height
+   #:gltf-animation #:gltf-animation-name #:gltf-animation-duration #:gltf-animation-loop
+   #:gltf-animation-channels #:gltf-animation-time
+   #:gltf-pose #:make-gltf-pose #:gltf-pose-evaluate! #:gltf-pose-matrix
+   #:fill-primitive-builder #:gltf-model #:gltf-model-scene #:load-gltf-model #:unload-gltf-model
+   #:draw-gltf-model))

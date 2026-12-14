@@ -280,6 +280,34 @@ d'indices : ne pas les passer à UPDATE-MESH."
           (builder-index-count builder) (+ index 6)))
   (values))
 
+(defun builder-vertex (builder x y z u v r g b nx ny nz)
+  "Ajoute un sommet seul (maillages en triangles, chargés d'un fichier) et
+renvoie son numéro, pour BUILDER-TRIANGLE. Au chargement, pas à chaque image."
+  (let ((first (builder-vertex-count builder))
+        (vertices (builder-vertices builder)))
+    (when (> (* (1+ first) +vertex-floats+) (length vertices))
+      (error "Maillage plein : ~d sommets au plus." (floor (length vertices) +vertex-floats+)))
+    (%put-vertex vertices (* first +vertex-floats+)
+                 (float x 1f0) (float y 1f0) (float z 1f0) (float u 1f0) (float v 1f0)
+                 (float r 1f0) (float g 1f0) (float b 1f0)
+                 (float nx 1f0) (float ny 1f0) (float nz 1f0))
+    (setf (builder-vertex-count builder) (1+ first))
+    first))
+
+(defun builder-triangle (builder a b c)
+  "Ajoute le triangle des sommets A B C (numéros de BUILDER-VERTEX), de face
+quand ils tournent dans le sens trigonométrique. Ces triangles ne suivent pas
+le motif des quads : ne pas les passer à UPDATE-MESH."
+  (let ((indices (builder-indices builder))
+        (index (builder-index-count builder)))
+    (when (> (+ index 3) (length indices))
+      (error "Maillage plein : ~d indices au plus." (length indices)))
+    (setf (aref indices index) a
+          (aref indices (+ index 1)) b
+          (aref indices (+ index 2)) c
+          (builder-index-count builder) (+ index 3))
+    (values)))
+
 (defun builder-face (builder cx cy cz nx ny nz half-width half-height u0 v0 u1 v1 r g b
                      &optional (divisions 1))
   "Ajoute un quadrilatère de centre C, tourné vers la normale N (un axe : un
@@ -456,6 +484,23 @@ change (rare : changement de taille de fenêtre). Renvoie TARGET."
             (target-width target) width (target-height target) height)))
   target)
 
+(defun read-render-target-rgba (target)
+  "Les pixels de TARGET en RGBA 8 bits, ligne du haut d'abord (comme
+READ-IMAGE-RGBA), dans un nouveau tableau. Après END-3D ; lent : pour un export."
+  (let* ((width (target-width target))
+         (height (target-height target))
+         (octets (make-array (* 4 width height) :element-type '(unsigned-byte 8)))
+         (pixels (rlgl:read-texture-pixels (target-color target) width height +rl-pixelformat-rgba8+)))
+    (when (cffi:null-pointer-p pixels) (error "Lecture de la cible impossible."))
+    (unwind-protect
+         ;; La texture a son origine en bas : la dernière ligne lue est le haut.
+         (dotimes (row height octets)
+           (let ((from (* 4 width (- height row 1)))
+                 (to (* 4 width row)))
+             (dotimes (i (* 4 width))
+               (setf (aref octets (+ to i)) (cffi:mem-aref pixels :uint8 (+ from i))))))
+      (raylib:mem-free pixels))))
+
 (defparameter *render-height* 270
   "Hauteur de la scène 3D en pixels. La largeur suit les proportions de la fenêtre.")
 
@@ -469,13 +514,14 @@ change (rare : changement de taille de fenêtre). Renvoie TARGET."
 Retina) : la taille d'une cible en pleine résolution."
   (values (max 1 (%get-render-width)) (max 1 (%get-render-height))))
 
-(defun begin-3d (target r g b)
-  "Vide le lot 2D de rlgl, dessine désormais dans TARGET, l'efface en (R G B) et
-active le test de profondeur."
+(defun begin-3d (target r g b &optional (a 255))
+  "Vide le lot 2D de rlgl, dessine désormais dans TARGET, l'efface en (R G B A)
+et active le test de profondeur. A 0 : fond transparent (les shaders écrivent
+un alpha de 1), pour lire l'image ensuite (READ-RENDER-TARGET-RGBA)."
   (%rl-draw-render-batch-active)
   (%rl-enable-framebuffer (target-fbo target))
   (%rl-viewport 0 0 (target-width target) (target-height target))
-  (%rl-clear-color r g b 255)
+  (%rl-clear-color r g b a)
   (%rl-enable-depth-mask)
   (%rl-clear-screen-buffers)
   (%rl-enable-depth-test))

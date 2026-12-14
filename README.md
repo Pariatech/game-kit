@@ -374,6 +374,18 @@ File de requêtes d'A* : chaque demandeur (un entier) dépose sa requête, trait
 - **Animation :** un clip (`make-voxel-clip name secondes :loop t :tracks …`) a une piste par pièce animée (`make-voxel-track "bras" keys`, par nom de pièce) ; une image clé (`make-voxel-key temps :offset '(dx dy dz) :rotation '(x y z w) :interpolation :linear`) donne la rotation de la pièce autour de son pivot (elle remplace la rotation de repos) et un déplacement ajouté au décalage de repos. Entre deux clés, selon le mode de la première : `:linear` (linéaire pour le déplacement, sphérique pour la rotation), `:smooth` (de même, départ et arrivée adoucis), `:step` (palier) ; une pièce sans piste reste au repos. `(voxel-model-add-clip model clip)`, `(voxel-model-clip model "marche")`, puis à chaque image `(voxel-pose-evaluate! pose model clip temps)` (sans allocation ; le temps boucle ou est borné, `voxel-clip-time` ; clip NIL : le repos). Clips, pistes et clés sont des valeurs : `copy-voxel-clip` pour en faire un autre.
 - **Fichiers `.vxl`** (`voxel-file.lisp`) : `(read-voxel-model "models/robot.vxl")`, `(write-voxel-model model path-ou-flux)`. S-expressions lisibles (palette, pièces nommées, voxels en suites par rangée), comparables dans git. Lecture sûre : pas d'évaluation (`#.`), ni `#S`, `#P`, `#+` ; symboles dans un package jetable ; tout est validé (tailles, index, parents, pistes des clips) avant de construire le modèle. Les clips sont écrits sous `:clips`.
 
+## Modèles glTF
+
+`gltf.lisp` : modèles glTF 2.0 (`.glb`, ou `.gltf` avec ses tampons en fichiers ou en `data:`), par exemple exportés par voxelite.
+
+- **Lecture, sans fenêtre :** `(read-gltf "assets/models/coffre.glb")` donne un `gltf-scene` (nœuds, maillages, matières, images, animations) ; `gltf-error` s'il est illisible ou hors de ce qui est pris en charge. `gltf-scene-node`, `gltf-scene-animation`, `gltf-animation-names`, `gltf-scene-bounds`.
+- **Pris en charge :** triangles, `POSITION`, `NORMAL`, `TEXCOORD_0`, `COLOR_0` ; couleur de base (facteur × couleur du sommet, texture filtrée au plus proche) ; hiérarchie (translation, rotation, échelle, ou matrice) ; animations de translation, rotation et échelle en LINEAR, STEP et CUBICSPLINE. Ignorés : peau, morphes, caméras, lumières, le reste du PBR. 65 536 sommets au plus par primitive.
+- **Pose :** `(make-gltf-pose scene)`, puis à chaque image `(gltf-pose-evaluate! pose scene animation secondes)` (sans allocation ; NIL : le repos). Le temps boucle si `gltf-animation-loop` (des `extras` de l'animation, vrai par défaut), sinon il est borné. `gltf-pose-matrix pose nœud`.
+- **GPU :** `(load-gltf-model scene)` au chargement (thread principal), `(draw-gltf-model shader model pose base)` après `use-ps1-shader` ou `use-flat-shader` (BASE : matrice de placement dans le monde, sans allocation), `unload-gltf-model`.
+- Pour d'autres maillages en triangles : `builder-vertex` (renvoie le numéro du sommet) et `builder-triangle`.
+
+**Lire une cible de rendu :** `begin-3d target r g b 0` l'efface en transparent, `read-render-target-rgba` (après `end-3d`) en donne les pixels, ligne du haut d'abord : pour un export (planches de sprites), pas à chaque image.
+
 ## Règles du jeu hôte
 
 - **raylib :** ne jamais l'appeler hors du thread principal ; passer par `call-in-main-thread`.

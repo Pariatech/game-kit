@@ -30,7 +30,8 @@ sans allocation, scènes, horloge à pas fixe, générateur à graine."
                (:file "nav")
                (:file "ecs")
                (:file "voxel-model")
-               (:file "voxel-file")))
+               (:file "voxel-file")
+               (:file "gltf")))
 
 (asdf:defsystem #:game-kit/tests
   :depends-on (#:game-kit #:fiveam)
@@ -47,10 +48,11 @@ sans allocation, scènes, horloge à pas fixe, générateur à graine."
                (:file "grid-tests")
                (:file "ecs-tests")
                (:file "nav-tests")
-               (:file "voxel-model-tests"))
+               (:file "voxel-model-tests")
+               (:file "gltf-tests"))
   :perform (asdf:test-op (o c)
              (when (member nil (mapcar (lambda (suite)
                                        (uiop:symbol-call :fiveam :run!
                                                          (uiop:find-symbol* suite :game-kit/tests)))
-                                     '(:jobs :reload :rng :fixed-clock :text :input :math3d :grid :ecs :nav :voxel-model)))
+                                     '(:jobs :reload :rng :fixed-clock :text :input :math3d :grid :ecs :nav :voxel-model :gltf)))
                (error "Des tests ont échoué."))))
